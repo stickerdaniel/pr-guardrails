@@ -1,4 +1,3 @@
-
 export interface RegressionInput {
 	title: string;
 	body: string;
