@@ -140,7 +140,7 @@ async function labels(runtime: Runtime): Promise<Outcome> {
 	const github = new GitHub(runtime.env, runtime.fetch);
 	const number = eventPullRequestNumber(runtime.env);
 	const pullRequest = await github.pullRequest(number);
-	const plan = planLabels(pullRequest.title, await github.labels(number));
+	const plan = planLabels(pullRequest.title, pullRequest.author, await github.labels(number));
 	for (const label of plan.remove) await github.removeLabel(number, label);
 	for (const label of plan.add) await github.addLabel(number, label);
 	const summary =

@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'bun:test';
 import { INVALID_LABELS_DATA } from '../src/github';
 import { DERIVED_LABELS } from '../src/labels';
-import { NUMBER, RENOVATE_USER, eventFile, fakeFor, runAction } from './fixtures/github';
+import { HUMAN_USER, NUMBER, RENOVATE_USER, eventFile, fakeFor, runAction } from './fixtures/github';
 
 const LABELS_PATH = `/repos/stickerdaniel/linkedin-mcp-server/issues/${NUMBER}/labels`;
 
-async function label(title: string, existing: string[], eventTitle?: string) {
-	const fake = fakeFor({ title, existingLabels: existing, user: RENOVATE_USER });
+async function label(
+	title: string,
+	existing: string[],
+	eventTitle?: string,
+	user: Record<string, string | number> = RENOVATE_USER
+) {
+	const fake = fakeFor({ title, existingLabels: existing, user });
 	const run = await runAction({
 		inputs: { check: 'labels' },
 		fake,
@@ -73,6 +78,18 @@ describe('labels', () => {
 		expect(run.errors).toEqual([]);
 		expect(final).toEqual(new Set(['triage']));
 		expect(fake.writes.every((request) => request.method === 'DELETE')).toBe(true);
+	});
+
+	it.each([
+		['a lowercase subject', 'fix: lower case title'],
+		['a 51-code-point subject', `fix: ${'A'.repeat(51)}`]
+	])('clears derived labels for a human title with %s and keeps unrelated labels', async (_label, title) => {
+		const { run, fake, final } = await label(title, ['enhancement', 'bug', 'security'], undefined, HUMAN_USER);
+		expect(run).toMatchObject({ exitCode: 0, errors: [] });
+		expect(final).toEqual(new Set(['security']));
+		expect(fake.writes.map((request) => request.method)).toEqual(['DELETE', 'DELETE']);
+		const renovate = await label(title, ['enhancement'], undefined, RENOVATE_USER);
+		expect(renovate.final).toEqual(new Set(['bug']));
 	});
 
 	it('reads every label page before it plans', async () => {

@@ -1,4 +1,5 @@
-import { parseTitle } from './title';
+import type { Author } from './github';
+import { parseTitle, titleDiagnostic } from './title';
 
 export const DERIVED_LABELS = [
 	'breaking-change',
@@ -18,9 +19,9 @@ export interface LabelPlan {
 	remove: DerivedLabel[];
 }
 
-export function derivedLabel(title: string): DerivedLabel | undefined {
+export function derivedLabel(title: string, author: Author): DerivedLabel | undefined {
 	const parsed = parseTitle(title);
-	if (!parsed.valid) return undefined;
+	if (!parsed.valid || titleDiagnostic(title, author) !== undefined) return undefined;
 	const { type, scope, breaking } = parsed.title;
 	if (breaking) return 'breaking-change';
 	if (scope === 'deps' && (type === 'fix' || type === 'chore')) return 'dependencies';
@@ -42,8 +43,8 @@ export function derivedLabel(title: string): DerivedLabel | undefined {
 	}
 }
 
-export function planLabels(title: string, attached: readonly string[]): LabelPlan {
-	const desired = derivedLabel(title);
+export function planLabels(title: string, author: Author, attached: readonly string[]): LabelPlan {
+	const desired = derivedLabel(title, author);
 	const present = new Set(attached);
 	return {
 		desired,
