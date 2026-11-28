@@ -228,6 +228,43 @@ describe('workflow lint', () => {
 		]);
 	});
 
+	const WRITING_CALLED = `name: Called\non:\n  workflow_call:\npermissions:\n  contents: read\njobs:\n  label:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n      - run: echo ok\n  unreviewed:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n      - env:\n          GH_TOKEN: \${{ github.token }}\n        run: gh api -X PATCH /repos/octo/repo/pulls/1 -f state=closed\n`;
+	const exceptions = (...entries: [string, string][]) =>
+		JSON.stringify(entries.map(([file, job]) => ({ path: file, job, event: 'pull_request_target', permissions: { 'pull-requests': 'write' } })));
+
+	it('needs an exception for each writing job in a called workflow besides the exception of its caller', async () => {
+		const files = {
+			'.github/workflows/entry.yml': caller(TARGET, '      pull-requests: write\n'),
+			'.github/workflows/called.yml': WRITING_CALLED
+		};
+		const entryOnly = exceptions(['.github/workflows/entry.yml', 'entry']);
+		expect((await lint(workspace(files), entryOnly)).errors).toEqual([
+			'.github/workflows/called.yml: job label called from .github/workflows/entry.yml job entry requests write permissions on pull_request_target without an exception.',
+			'.github/workflows/called.yml: job unreviewed called from .github/workflows/entry.yml job entry requests write permissions on pull_request_target without an exception.'
+		]);
+		const each = exceptions(
+			['.github/workflows/entry.yml', 'entry'],
+			['.github/workflows/called.yml', 'label'],
+			['.github/workflows/called.yml', 'unreviewed']
+		);
+		expect((await lint(workspace(files), each)).errors).toEqual([]);
+	});
+
+	it('needs a checkout exception for the called job, not for its caller', async () => {
+		const files = {
+			'.github/workflows/entry.yml': caller(TARGET, '      pull-requests: write\n'),
+			'.github/workflows/called.yml': CALLED.replace('[self-hosted, linux]', 'ubuntu-latest')
+		};
+		const entry = { path: '.github/workflows/entry.yml', job: 'entry', event: 'pull_request_target', permissions: { 'pull-requests': 'write' }, checkout: true };
+		expect((await lint(workspace(files), JSON.stringify([entry]))).errors).toEqual([
+			'.github/workflows/called.yml: step 1 of job build called from .github/workflows/entry.yml job entry checks out code on a privileged event without an exception.'
+		]);
+		const called = { path: '.github/workflows/called.yml', job: 'build', event: 'pull_request_target', checkout: true };
+		expect((await lint(workspace(files), JSON.stringify([entry, called]))).errors).toEqual([
+			'.github/workflows/called.yml: step 1 of job build called from .github/workflows/entry.yml job entry checks out a ref that is not statically trusted.'
+		]);
+	});
+
 	it('checks the same called workflow under a read-only pull_request caller with the unprivileged rules', async () => {
 		const root = workspace({
 			'.github/workflows/entry.yml': caller(PR, '      contents: read\n'),

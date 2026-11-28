@@ -181,7 +181,6 @@ function parsePermissions(value: unknown): Permissions | undefined {
 
 interface JobContext {
 	triggers: readonly string[];
-	matching: readonly WorkflowException[] | undefined;
 	ceiling: Permissions | undefined;
 	caller: string | undefined;
 	chain: readonly string[];
@@ -374,7 +373,7 @@ function checkCalledWorkflow(
 	location: Location,
 	permissions: Permissions | undefined,
 	context: JobContext,
-	matching: readonly WorkflowException[],
+	exceptions: readonly WorkflowException[],
 	used: Set<WorkflowException>,
 	scan: Scan
 ): void {
@@ -403,7 +402,6 @@ function checkCalledWorkflow(
 		workflow.permissions === undefined ? undefined : parsePermissions(workflow.permissions);
 	const called: JobContext = {
 		triggers: context.triggers,
-		matching,
 		ceiling: permissions,
 		caller: `${shown(location.file)} job ${shown(location.job)}`,
 		chain: [...context.chain, file],
@@ -415,7 +413,7 @@ function checkCalledWorkflow(
 			scan.errors.push({ message: `${name} calls ${shown(file)}, whose job ${shown(jobId)} could not be parsed.` });
 			continue;
 		}
-		checkJob({ file, job: jobId }, job, called, [], used, scan);
+		checkJob({ file, job: jobId }, job, called, exceptions, used, scan);
 	}
 }
 
@@ -438,19 +436,17 @@ function checkJob(
 	const { triggers } = context;
 	const pullRequest = triggers.some((event) => PULL_REQUEST_EVENTS.has(event));
 	const privileged = PRIVILEGED_EVENTS.filter((event) => triggers.includes(event));
-	const matching =
-		context.matching ??
-		exceptions.filter(
-			(exception) =>
-				exception.path === location.file &&
-				exception.job === location.job &&
-				privileged.some((event) => event === exception.event)
-		);
+	const matching = exceptions.filter(
+		(exception) =>
+			exception.path === location.file &&
+			exception.job === location.job &&
+			privileged.some((event) => event === exception.event)
+	);
 	for (const exception of matching) used.add(exception);
 
 	if (typeof job.uses === 'string') {
 		if (job.uses.startsWith('./')) {
-			checkCalledWorkflow(job.uses, location, jobPermissions, context, matching, used, scan);
+			checkCalledWorkflow(job.uses, location, jobPermissions, context, exceptions, used, scan);
 		} else if (entry) {
 			checkRemoteRef(job.uses, name, scan);
 		}
@@ -529,7 +525,6 @@ function checkWorkflow(
 	}
 	const context: JobContext = {
 		triggers,
-		matching: undefined,
 		ceiling: undefined,
 		caller: undefined,
 		chain: [file],
