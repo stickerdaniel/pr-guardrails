@@ -58,14 +58,10 @@ const MATRIX_RUNNER = /^\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}$/u;
 const HOSTED_RUNNER =
 	/^(?:ubuntu-(?:latest|slim|\d{2}\.\d{2}(?:-arm)?)|windows-(?:latest|\d{4}(?:-vs\d{4})?|11-arm)|macos-(?:latest|\d{2})(?:-(?:intel|large|xlarge))?)$/u;
 const MAX_CALL_DEPTH = 10;
-const PRIVILEGED_ENV_RULE =
-	'Under a privileged event, env for a run step may hold only the pull request number and the head and base SHA from the event.';
-const PRIVILEGED_RUNTIME_RULE =
-	'Under a privileged event, a container or service may hold only the pull request number and the head and base SHA from the event.';
-const JOB_RUNTIMES = [
-	['container', 'its container'],
-	['services', 'its services']
-] as const;
+const PRIVILEGED_EVENT_RULE =
+	'Under a privileged event, a job takes from the event only the pull request number and the head and base SHA, outside if and name.';
+const UNREAD_PATH = /^(?:steps\[\d+\]\.)?(?:if|name)$|^steps\[\d+\]\.run$/u;
+const WORKFLOW_KEYS = ['env', 'defaults'] as const;
 const QUEUE_IGNORE =
 	'^unexpected.key."queue".for."concurrency".section[.].expected.one.of."cancel-in-progress",."group"$';
 
@@ -190,7 +186,7 @@ interface JobContext {
 	ceiling: Permissions | undefined;
 	caller: string | undefined;
 	chain: readonly string[];
-	workflowEnv: unknown;
+	workflow: Record<string, unknown>;
 	workflowPermissions: Permissions | undefined;
 }
 
@@ -278,10 +274,16 @@ function refusesGithubUse(expression: string): boolean {
 }
 
 function holdsEventText(value: unknown): boolean {
-	if (Array.isArray(value)) return value.some(holdsEventText);
-	if (isRecord(value)) return Object.values(value).some(holdsEventText);
-	if (typeof value !== 'string') return false;
-	return expressions(value).some(refusesGithubUse);
+	return typeof value === 'string' && expressions(value).some(refusesGithubUse);
+}
+
+function eventTextPaths(value: unknown, path: string): string[] {
+	if (UNREAD_PATH.test(path)) return [];
+	if (Array.isArray(value)) return value.flatMap((item, index) => eventTextPaths(item, `${path}[${index}]`));
+	if (isRecord(value)) {
+		return Object.entries(value).flatMap(([key, item]) => eventTextPaths(item, path === '' ? key : `${path}.${key}`));
+	}
+	return holdsEventText(value) ? [path] : [];
 }
 
 function checkRunText(run: unknown, label: string, scan: Scan): void {
@@ -412,7 +414,7 @@ function checkCalledWorkflow(
 		ceiling: permissions,
 		caller: `${shown(location.file)} job ${shown(location.job)}`,
 		chain: [...context.chain, file],
-		workflowEnv: workflow.env,
+		workflow,
 		workflowPermissions
 	};
 	for (const [jobId, job] of Object.entries(workflow.jobs)) {
@@ -479,10 +481,9 @@ function checkJob(
 		}
 	}
 	if (privileged.length > 0) {
-		for (const [key, runtime] of JOB_RUNTIMES) {
-			if (holdsEventText(job[key])) {
-				scan.errors.push({ message: `${name} passes event data to ${runtime} on a privileged event. ${PRIVILEGED_RUNTIME_RULE}` });
-			}
+		const workflowPaths = WORKFLOW_KEYS.flatMap((key) => eventTextPaths(context.workflow[key], `workflow ${key}`));
+		for (const value of [...workflowPaths, ...eventTextPaths(job, '')]) {
+			scan.errors.push({ message: `${name} holds event data in ${value}. ${PRIVILEGED_EVENT_RULE}` });
 		}
 	}
 
@@ -507,9 +508,6 @@ function checkJob(
 		if (privileged.length === 0 || typeof step.run !== 'string') return;
 		if (CANDIDATE_FETCH.test(step.run)) {
 			scan.errors.push({ message: `${label} fetches pull request code on a privileged event.` });
-		}
-		if ([step.env, job.env, context.workflowEnv].some(holdsEventText)) {
-			scan.errors.push({ message: `${label} passes event data to a shell step through env. ${PRIVILEGED_ENV_RULE}` });
 		}
 	});
 }
@@ -541,7 +539,7 @@ function checkWorkflow(
 		ceiling: undefined,
 		caller: undefined,
 		chain: [file],
-		workflowEnv: workflow.env,
+		workflow,
 		workflowPermissions
 	};
 	for (const [jobId, job] of Object.entries(workflow.jobs)) {

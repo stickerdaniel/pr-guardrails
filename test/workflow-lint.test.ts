@@ -348,20 +348,55 @@ describe('workflow lint', () => {
 		);
 	});
 
-	const ENV_RULE =
-		'passes event data to a shell step through env. Under a privileged event, env for a run step may hold only the pull request number and the head and base SHA from the event.';
-	const envJob = (stepEnv: string, jobEnv = '') =>
-		`  label:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n${jobEnv}    steps:\n      -${stepEnv} run: bash -c "$BODY"\n`;
+	const RULE =
+		'Under a privileged event, a job takes from the event only the pull request number and the head and base SHA, outside if and name.';
+	const TITLE = '${{ github.event.pull_request.title }}';
+	const SCRIPT = `actions/github-script@${'c'.repeat(40)}`;
+	const ACTION = `octo/deploy@${'d'.repeat(40)}`;
+	const NO_CONTEXT =
+		'context "github" is not allowed here. no context is available here. see https://docs.github.com/en/actions/learn-github-actions/contexts#context-availability for more details [expression]';
+	const held = (path: string, job = 'job label', file = '.github/workflows/label.yml') =>
+		`${file}: ${job} holds event data in ${path}. ${RULE}`;
+	const labelJob = (values: string, step = '      - env:\n          GH_TOKEN: ${{ github.token }}\n        run: echo okay\n') =>
+		`  label:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n${values}    steps:\n${step}`;
+	const privileged = (jobs: string, top = '') => workflow(TARGET, jobs, `permissions: {}\n${top}`);
+	const lintLabel = async (text: string) =>
+		(await lint(workspace({ '.github/workflows/label.yml': text }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors;
 
 	it.each([
-		['step env', workflow(TARGET, envJob(' env:\n          BODY: ${{ github.event.pull_request.title }}\n       '), 'permissions: {}\n')],
-		['job env', workflow(TARGET, envJob('', '    env:\n      BODY: ${{ github.head_ref }}\n'), 'permissions: {}\n')],
-		['workflow env', workflow(TARGET, envJob(''), 'permissions: {}\nenv:\n  BODY: ${{ toJSON(github.event) }}\n')]
-	])('fails event text in %s of a privileged shell step and keeps the label exception', async (_label, text) => {
-		const root = workspace({ '.github/workflows/label.yml': text });
-		expect((await lint(root, LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([
-			`.github/workflows/label.yml: step 1 of job label ${ENV_RULE}`
-		]);
+		['job defaults.run.shell with the body', privileged(labelJob('    defaults:\n      run:\n        shell: ${{ github.event.pull_request.body }}\n')), [held('defaults.run.shell')]],
+		['job defaults.run.shell with the title', privileged(labelJob(`    defaults:\n      run:\n        shell: ${TITLE}\n`)), [held('defaults.run.shell')]],
+		['workflow defaults.run.shell', privileged(labelJob(''), `defaults:\n  run:\n    shell: ${TITLE}\n`), [NO_CONTEXT, held('workflow defaults.run.shell')]],
+		['a step shell', privileged(labelJob('', `      - shell: ${TITLE}\n        run: echo okay\n`)), [NO_CONTEXT, held('steps[0].shell')]],
+		['a step working-directory', privileged(labelJob('', `      - working-directory: ${TITLE}\n        run: echo okay\n`)), [held('steps[0].working-directory')]],
+		['a step with value', privileged(labelJob('', `      - uses: ${ACTION}\n        with:\n          command: ${TITLE}\n`)), [held('steps[0].with.command')]],
+		['strategy.matrix', privileged(labelJob(`    strategy:\n      matrix:\n        title:\n          - ${TITLE}\n`)), [held('strategy.matrix.title[0]')]],
+		['outputs', privileged(labelJob(`    outputs:\n      title: ${TITLE}\n`)), [held('outputs.title')]],
+		[
+			'runs-on',
+			privileged(labelJob('').replace('runs-on: ubuntu-latest', `runs-on: ${TITLE}`)),
+			['.github/workflows/label.yml: job label runs on a runner that is not a GitHub-hosted label.', held('runs-on')]
+		],
+		['step env', privileged(labelJob('', `      - env:\n          BODY: ${TITLE}\n        run: bash -c "$BODY"\n`)), [held('steps[0].env.BODY')]],
+		['job env', privileged(labelJob('    env:\n      BODY: ${{ github.head_ref }}\n')), [held('env.BODY')]],
+		['workflow env', privileged(labelJob(''), 'env:\n  BODY: ${{ toJSON(github.event) }}\n'), [held('workflow env.BODY')]],
+		['container.image', privileged(labelJob(`    container:\n      image: ${TITLE}\n`)), [held('container.image')]],
+		['the container shorthand', privileged(labelJob(`    container: ${TITLE}\n`)), [held('container')]],
+		['container.options', privileged(labelJob(`    container:\n      image: node:24\n      options: --hostname ${TITLE}\n`)), [held('container.options')]],
+		['an element of container.volumes', privileged(labelJob(`    container:\n      image: node:24\n      volumes:\n        - /tmp:/data\n        - ${TITLE}:/data2\n`)), [held('container.volumes[1]')]],
+		['container.env', privileged(labelJob(`    container:\n      image: node:24\n      env:\n        BODY: ${TITLE}\n`)), [held('container.env.BODY')]],
+		['services.<id>.image', privileged(labelJob(`    services:\n      db:\n        image: ${TITLE}\n`)), [held('services.db.image')]],
+		['services.<id>.env', privileged(labelJob(`    services:\n      db:\n        image: postgres:17\n        env:\n          BODY: ${TITLE}\n`)), [held('services.db.env.BODY')]]
+	])('fails event text in %s on a privileged event', async (_label, text, expected) => {
+		expect(await lintLabel(text)).toEqual(expected);
+	});
+
+	it('fails event text in the with value of a job that calls a workflow', async () => {
+		const root = workspace({
+			'.github/workflows/label.yml': privileged(`  call:\n    permissions:\n      contents: read\n    uses: ./.github/workflows/called.yml\n    with:\n      title: ${TITLE}\n`),
+			'.github/workflows/called.yml': workflow('  workflow_call:\n    inputs:\n      title:\n        type: string', readJob('      - run: echo ok\n'))
+		});
+		expect((await lint(root)).errors).toEqual([held('with.title', 'job call')]);
 	});
 
 	it.each([
@@ -373,10 +408,24 @@ describe('workflow lint', () => {
 		['a spaced head_ref in upper case', '${{ GITHUB . HEAD_REF }}'],
 		['a literal that holds the closing braces', "${{ format('}}{0}', github.event.pull_request.title) }}"]
 	])('fails %s of the github context in privileged env', async (_label, expression) => {
-		const text = workflow(TARGET, envJob(` env:\n          BODY: ${expression}\n       `), 'permissions: {}\n');
-		expect((await lint(workspace({ '.github/workflows/label.yml': text }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([
-			`.github/workflows/label.yml: step 1 of job label ${ENV_RULE}`
-		]);
+		const text = privileged(labelJob('', `      - env:\n          BODY: ${expression}\n        run: bash -c "$BODY"\n`));
+		expect(await lintLabel(text)).toEqual([held('steps[0].env.BODY')]);
+	});
+
+	it('passes event text in if and name of a job and a step', async () => {
+		const text = privileged(
+			`  label:\n    if: \${{ !github.event.pull_request.head.repo.fork }}\n    name: Label ${TITLE}\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n      - if: \${{ !github.event.pull_request.head.repo.fork }}\n        name: Step ${TITLE}\n        run: echo okay\n`
+		);
+		expect(await lintLabel(text)).toEqual([]);
+	});
+
+	it('passes the number and SHAs in with, env, concurrency and container on a privileged event', async () => {
+		const values =
+			'    concurrency:\n      group: label-${{ github.event.pull_request.number }}\n' +
+			'    container:\n      image: ghcr.io/octo/app:${{ github.sha }}\n      env:\n        HEAD: ${{ github.event.pull_request.head.sha }}\n' +
+			'    env:\n      PR: ${{ github.event.pull_request.number }}\n';
+		const step = `      - uses: ${SCRIPT}\n        with:\n          script: core.info('\${{ github.event.pull_request.head.sha }} \${{ github.sha }}')\n`;
+		expect(await lintLabel(privileged(labelJob(values, step)))).toEqual([]);
 	});
 
 	it('passes readable github context values, a github literal and contexts that only end in github', async () => {
@@ -391,73 +440,39 @@ describe('workflow lint', () => {
 			"${{ contains(github.ref, 'github') }}",
 			'${{ steps.github.outputs.ref }}'
 		];
-		const text = workflow(
-			TARGET,
-			`  label:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n      - id: github\n        run: echo "ref=main" >> "$GITHUB_OUTPUT"\n      - env:\n          BODY: ${values.join(' ')}\n        run: bash -c "$BODY"\n`,
-			'permissions: {}\n'
-		);
-		expect((await lint(workspace({ '.github/workflows/label.yml': text }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([]);
-	});
-
-	it('passes the number and SHAs in env, event text for a uses step, and event text on pull_request', async () => {
-		const safe = workflow(
-			TARGET,
-			envJob(' env:\n          BODY: ${{ github.event.pull_request.number }} ${{ github.event.pull_request.head.sha }} ${{ github.event.pull_request.base.sha }}\n       '),
-			'permissions: {}\n'
-		);
-		expect((await lint(workspace({ '.github/workflows/label.yml': safe }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([]);
-		const usesStep = workflow(
-			TARGET,
-			`  label:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    env:\n      TITLE: \${{ github.event.pull_request.title }}\n    steps:\n      - uses: stickerdaniel/pr-guardrails@${'b'.repeat(40)}\n        with:\n          check: labels\n`,
-			'permissions: {}\n'
-		);
-		expect((await lint(workspace({ '.github/workflows/label.yml': usesStep }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([]);
-		const unprivileged = workflow(PR, readJob('      - env:\n          BODY: ${{ github.event.pull_request.title }}\n        run: echo "$BODY"\n'));
-		expect((await lint(workspace({ '.github/workflows/ci.yml': unprivileged }))).errors).toEqual([]);
-	});
-
-	const RUNTIME_RULE =
-		'Under a privileged event, a container or service may hold only the pull request number and the head and base SHA from the event.';
-	const TITLE = '${{ github.event.pull_request.title }}';
-	const runtimeJob = (values: string) =>
-		`  label:\n    runs-on: ubuntu-latest\n${values}    permissions:\n      pull-requests: write\n    steps:\n      - env:\n          GH_TOKEN: \${{ github.token }}\n        run: gh pr view 1\n`;
-
-	it.each([
-		['container.image', `    container:\n      image: ${TITLE}\n`, 'its container'],
-		['the container shorthand', `    container: ${TITLE}\n`, 'its container'],
-		['container.options', `    container:\n      image: node:24\n      options: --hostname ${TITLE}\n`, 'its container'],
-		['an element of container.volumes', `    container:\n      image: node:24\n      volumes:\n        - /tmp:/data\n        - ${TITLE}:/data2\n`, 'its container'],
-		['container.env', `    container:\n      image: node:24\n      env:\n        BODY: ${TITLE}\n`, 'its container'],
-		['services.<id>.image', `    services:\n      db:\n        image: ${TITLE}\n`, 'its services'],
-		['services.<id>.env', `    services:\n      db:\n        image: postgres:17\n        env:\n          BODY: ${TITLE}\n`, 'its services']
-	])('fails event text in %s on a privileged event', async (_label, values, runtime) => {
-		const text = workflow(TARGET, runtimeJob(values), 'permissions: {}\n');
-		expect((await lint(workspace({ '.github/workflows/label.yml': text }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([
-			`.github/workflows/label.yml: job label passes event data to ${runtime} on a privileged event. ${RUNTIME_RULE}`
-		]);
+		const step = `      - id: github\n        run: echo "ref=main" >> "$GITHUB_OUTPUT"\n      - env:\n          BODY: ${values.join(' ')}\n        run: bash -c "$BODY"\n`;
+		expect(await lintLabel(privileged(labelJob('', step)))).toEqual([]);
 	});
 
 	it('passes literal images, a github.sha tag and the pull request number in a container and a service', async () => {
 		const values =
 			'    container:\n      image: ghcr.io/octo/app:${{ github.sha }}\n      env:\n        PR: ${{ github.event.pull_request.number }}\n' +
 			'    services:\n      db:\n        image: postgres:17\n        env:\n          PR: ${{ github.event.pull_request.number }}\n      cache:\n        image: redis:8\n';
-		const text = workflow(TARGET, runtimeJob(values), 'permissions: {}\n');
-		expect((await lint(workspace({ '.github/workflows/label.yml': text }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([]);
+		expect(await lintLabel(privileged(labelJob(values)))).toEqual([]);
 	});
 
-	it('passes event text in container.image on pull_request', async () => {
-		const text = workflow(PR, readJob('      - run: echo ok\n', `    container:\n      image: ${TITLE}\n`));
-		expect((await lint(workspace({ '.github/workflows/ci.yml': text }))).errors).toEqual([]);
+	it('passes event text in env, container, defaults and a step with on pull_request', async () => {
+		const values = `    defaults:\n      run:\n        shell: ${TITLE}\n    container:\n      image: ${TITLE}\n`;
+		const steps = `      - env:\n          BODY: ${TITLE}\n        run: echo "$BODY"\n      - uses: ${ACTION}\n        with:\n          command: ${TITLE}\n`;
+		expect((await lint(workspace({ '.github/workflows/ci.yml': workflow(PR, readJob(steps, values)) }))).errors).toEqual([]);
 	});
 
-	it('fails event text in the container of a called job under a privileged caller', async () => {
+	it('fails event text in a step with of a called job under a privileged caller', async () => {
 		const root = workspace({
 			'.github/workflows/entry.yml': caller(TARGET, '      contents: read\n'),
-			'.github/workflows/called.yml': workflow('  workflow_call:', readJob('      - run: echo ok\n', `    container:\n      image: ${TITLE}\n`))
+			'.github/workflows/called.yml': workflow('  workflow_call:', readJob(`      - uses: ${ACTION}\n        with:\n          command: ${TITLE}\n`))
 		});
 		expect((await lint(root)).errors).toEqual([
-			`.github/workflows/called.yml: job build called from .github/workflows/entry.yml job entry passes event data to its container on a privileged event. ${RUNTIME_RULE}`
+			held('steps[0].with.command', 'job build called from .github/workflows/entry.yml job entry', '.github/workflows/called.yml')
 		]);
+	});
+
+	it('reads the run text of a called job once, in the scan of its own file', async () => {
+		const root = workspace({
+			'.github/workflows/entry.yml': caller(TARGET, '      contents: read\n'),
+			'.github/workflows/called.yml': workflow('  workflow_call:', readJob('      - run: echo "${{ toJSON(github) }}"\n'))
+		});
+		expect((await lint(root)).errors).toEqual(['.github/workflows/called.yml: step 1 of job build interpolates event data in a shell script.']);
 	});
 
 	it('fails an exception that matches no job', async () => {
