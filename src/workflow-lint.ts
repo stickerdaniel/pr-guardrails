@@ -464,7 +464,7 @@ function checkJob(
 	}
 	for (const event of privileged) {
 		const exception = matching.find((candidate) => candidate.event === event);
-		if (entry && event === 'workflow_run' && exception === undefined) {
+		if (event === 'workflow_run' && exception === undefined) {
 			scan.errors.push({ message: `${name} runs on workflow_run without an exception.` });
 		}
 		if (writes.some((scope) => !exception?.permissions.has(scope))) {

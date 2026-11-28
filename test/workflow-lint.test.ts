@@ -265,6 +265,45 @@ describe('workflow lint', () => {
 		]);
 	});
 
+	const WORKFLOW_RUN = '  workflow_run:\n    workflows: [CI]\n    types: [completed]';
+	const readCaller = (on: string, target: string) =>
+		workflow(on, `  call:\n    permissions:\n      contents: read\n    uses: ./.github/workflows/${target}\n    secrets: inherit\n`);
+	const READ_CALLED = workflow('  workflow_call:', readJob('      - run: echo build\n', '    permissions:\n      contents: read\n'));
+	const runException = (file: string, job: string, event = 'workflow_run') => ({ path: `.github/workflows/${file}`, job, event });
+
+	it('needs a workflow_run exception for a read-only called job and passes with its own entry', async () => {
+		const files = { '.github/workflows/main.yml': readCaller(WORKFLOW_RUN, 'called.yml'), '.github/workflows/called.yml': READ_CALLED };
+		const caller = runException('main.yml', 'call');
+		expect((await lint(workspace(files), JSON.stringify([caller]))).errors).toEqual([
+			'.github/workflows/called.yml: job build called from .github/workflows/main.yml job call runs on workflow_run without an exception.'
+		]);
+		expect((await lint(workspace(files), JSON.stringify([caller, runException('called.yml', 'build')]))).errors).toEqual([]);
+	});
+
+	it('needs a workflow_run exception for each job of a nested call', async () => {
+		const root = workspace({
+			'.github/workflows/main.yml': readCaller(WORKFLOW_RUN, 'hop.yml'),
+			'.github/workflows/hop.yml': workflow('  workflow_call:', '  hop:\n    permissions:\n      contents: read\n    uses: ./.github/workflows/called.yml\n'),
+			'.github/workflows/called.yml': READ_CALLED
+		});
+		expect((await lint(root, JSON.stringify([runException('main.yml', 'call')]))).errors).toEqual([
+			'.github/workflows/called.yml: job build called from .github/workflows/hop.yml job hop runs on workflow_run without an exception.',
+			'.github/workflows/hop.yml: job hop called from .github/workflows/main.yml job call runs on workflow_run without an exception.'
+		]);
+	});
+
+	it('does not let a pull_request_target exception of a called job cover its workflow_run caller', async () => {
+		const root = workspace({
+			'.github/workflows/target.yml': readCaller(TARGET, 'called.yml'),
+			'.github/workflows/main.yml': readCaller(WORKFLOW_RUN, 'called.yml'),
+			'.github/workflows/called.yml': READ_CALLED
+		});
+		const exceptions = [runException('main.yml', 'call'), runException('called.yml', 'build', 'pull_request_target')];
+		expect((await lint(root, JSON.stringify(exceptions))).errors).toEqual([
+			'.github/workflows/called.yml: job build called from .github/workflows/main.yml job call runs on workflow_run without an exception.'
+		]);
+	});
+
 	it('checks the same called workflow under a read-only pull_request caller with the unprivileged rules', async () => {
 		const root = workspace({
 			'.github/workflows/entry.yml': caller(PR, '      contents: read\n'),
