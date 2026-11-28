@@ -498,7 +498,8 @@ function checkJob(
 		if (CANDIDATE_FETCH.test(step.run)) {
 			scan.errors.push({ message: `${label} fetches pull request code on a privileged event.` });
 		}
-		if ([step.env, job.env, context.workflowEnv].some(holdsEventText)) {
+		const containerEnv = isRecord(job.container) ? job.container.env : undefined;
+		if ([step.env, job.env, containerEnv, context.workflowEnv].some(holdsEventText)) {
 			scan.errors.push({ message: `${label} passes event data to a shell step through env. ${PRIVILEGED_ENV_RULE}` });
 		}
 	});

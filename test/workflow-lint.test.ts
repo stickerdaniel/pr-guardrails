@@ -280,7 +280,8 @@ describe('workflow lint', () => {
 	it.each([
 		['step env', workflow(TARGET, envJob(' env:\n          BODY: ${{ github.event.pull_request.title }}\n       '), 'permissions: {}\n')],
 		['job env', workflow(TARGET, envJob('', '    env:\n      BODY: ${{ github.head_ref }}\n'), 'permissions: {}\n')],
-		['workflow env', workflow(TARGET, envJob(''), 'permissions: {}\nenv:\n  BODY: ${{ toJSON(github.event) }}\n')]
+		['workflow env', workflow(TARGET, envJob(''), 'permissions: {}\nenv:\n  BODY: ${{ toJSON(github.event) }}\n')],
+		['container env', workflow(TARGET, envJob('', '    container:\n      image: ubuntu:24.04\n      env:\n        BODY: ${{ github.event.pull_request.title }}\n'), 'permissions: {}\n')]
 	])('fails event text in %s of a privileged shell step and keeps the label exception', async (_label, text) => {
 		const root = workspace({ '.github/workflows/label.yml': text });
 		expect((await lint(root, LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([
