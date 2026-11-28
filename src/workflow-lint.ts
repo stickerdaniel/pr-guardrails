@@ -60,6 +60,12 @@ const HOSTED_RUNNER =
 const MAX_CALL_DEPTH = 10;
 const PRIVILEGED_ENV_RULE =
 	'Under a privileged event, env for a run step may hold only the pull request number and the head and base SHA from the event.';
+const PRIVILEGED_RUNTIME_RULE =
+	'Under a privileged event, a container or service may hold only the pull request number and the head and base SHA from the event.';
+const JOB_RUNTIMES = [
+	['container', 'its container'],
+	['services', 'its services']
+] as const;
 const QUEUE_IGNORE =
 	'^unexpected.key."queue".for."concurrency".section[.].expected.one.of."cancel-in-progress",."group"$';
 
@@ -272,6 +278,7 @@ function refusesGithubUse(expression: string): boolean {
 }
 
 function holdsEventText(value: unknown): boolean {
+	if (Array.isArray(value)) return value.some(holdsEventText);
 	if (isRecord(value)) return Object.values(value).some(holdsEventText);
 	if (typeof value !== 'string') return false;
 	return expressions(value).some(refusesGithubUse);
@@ -471,6 +478,13 @@ function checkJob(
 			scan.errors.push({ message: `${name} requests write permissions on ${event} without an exception.` });
 		}
 	}
+	if (privileged.length > 0) {
+		for (const [key, runtime] of JOB_RUNTIMES) {
+			if (holdsEventText(job[key])) {
+				scan.errors.push({ message: `${name} passes event data to ${runtime} on a privileged event. ${PRIVILEGED_RUNTIME_RULE}` });
+			}
+		}
+	}
 
 	const steps = Array.isArray(job.steps) ? job.steps : [];
 	steps.forEach((step, index) => {
@@ -494,8 +508,7 @@ function checkJob(
 		if (CANDIDATE_FETCH.test(step.run)) {
 			scan.errors.push({ message: `${label} fetches pull request code on a privileged event.` });
 		}
-		const containerEnv = isRecord(job.container) ? job.container.env : undefined;
-		if ([step.env, job.env, containerEnv, context.workflowEnv].some(holdsEventText)) {
+		if ([step.env, job.env, context.workflowEnv].some(holdsEventText)) {
 			scan.errors.push({ message: `${label} passes event data to a shell step through env. ${PRIVILEGED_ENV_RULE}` });
 		}
 	});
