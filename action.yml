@@ -1,0 +1,72 @@
+name: PR Guardrails
+description: Check pull request metadata, labels, rendered media, changelog fragments, required jobs and workflow policy.
+author: stickerdaniel
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  check:
+    description: The check to run. metadata, labels, rendered-media, fragment, verdict or workflow-lint.
+    required: true
+  metadata-checks:
+    description: Comma-separated metadata predicates. title, english and regression.
+    required: false
+    default: title,english,regression
+  rendered-paths:
+    description: Files readers see rendered, one per line. A literal path, a directory prefix ending in /, or **/<file name>.
+    required: false
+    default: ""
+  rendered-json-fields:
+    description: JSON object that maps a file path to the field whose change counts as rendered.
+    required: false
+    default: ""
+  media-waiver-label:
+    description: Label that waives rendered media evidence. Empty disables the waiver.
+    required: false
+    default: ""
+  fragment-directory:
+    description: Directory of changelog fragments.
+    required: false
+    default: changelog.d
+  expected-jobs:
+    description: JSON array of the job IDs in needs that must succeed.
+    required: false
+    default: ""
+  job-results:
+    description: The value of toJSON(needs).
+    required: false
+    default: ""
+  workflow-exceptions:
+    description: JSON array of reviewed exceptions for privileged workflow jobs.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: 1.4.5
+
+    - name: Install actionlint
+      if: inputs.check == 'workflow-lint'
+      shell: bash
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/actionlint.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" \
+          https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+        echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/actionlint"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
+
+    - name: Run PR Guardrails
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        GUARDRAILS_INPUTS: ${{ toJSON(inputs) }}
+        GUARDRAILS_TOKEN: ${{ contains(fromJSON('["metadata","labels","rendered-media","fragment"]'), inputs.check) && github.token || '' }}
+        GUARDRAILS_ACTIONLINT: ${{ inputs.check == 'workflow-lint' && format('{0}/actionlint/actionlint', runner.temp) || '' }}
+      run: bun --no-env-file --no-install "$GITHUB_ACTION_PATH/dist/guardrails.mjs"
