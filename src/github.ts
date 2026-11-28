@@ -1,0 +1,378 @@
+import { readFileSync, statSync } from 'node:fs';
+
+export class GuardrailError extends Error {}
+
+export const INVALID_EVENT = 'Unable to read the pull request event.';
+export const INVALID_REPOSITORY = 'The GitHub repository or API location is invalid.';
+export const MISSING_TOKEN = 'This check needs the github.token of the job.';
+export const REQUEST_FAILED = 'A GitHub API request failed.';
+export const INVALID_PR_DATA = 'Unable to read current pull request data.';
+export const INVALID_FILES_DATA = "Unable to read the pull request's changed files.";
+export const INVALID_LABELS_DATA = "Unable to read the pull request's labels.";
+export const INVALID_BODY_HTML = 'Unable to read the rendered pull request description.';
+export const MAX_FILES = 3000;
+export const TOO_MANY_FILES = `This pull request changes more than ${MAX_FILES} files, which the files API cannot list in full. Split it into smaller pull requests.`;
+export const INCOMPLETE_FILES =
+	'The changed files returned for this pull request do not match its changed_files count. Rerun the check.';
+export const MOVED_DURING_CHECK =
+	'The pull request head or base changed during the check. Rerun the check.';
+
+const API_URL = 'https://api.github.com';
+const PAGE_SIZE = 100;
+const MAX_LABEL_PAGES = 10;
+const MAX_EVENT_BYTES = 8 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_TITLE_LENGTH = 1_024;
+const MAX_BODY_LENGTH = 1_000_000;
+const FETCH_TIMEOUT_MS = 15_000;
+const PULL_REQUEST_EVENTS = new Set(['pull_request', 'pull_request_target']);
+const FILE_STATUSES = new Set([
+	'added',
+	'removed',
+	'modified',
+	'renamed',
+	'copied',
+	'changed',
+	'unchanged'
+]);
+const SHA = /^[0-9a-f]{40}$/u;
+const SHOWABLE = /^[A-Za-z0-9._/+-]{1,200}$/u;
+
+export type Environment = Readonly<Record<string, string | undefined>>;
+export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
+
+export interface Author {
+	login: string;
+	type: string;
+}
+
+export interface PullRequest {
+	number: number;
+	title: string;
+	body: string;
+	author: Author;
+	headSha: string;
+	baseSha: string;
+	changedFiles: number;
+	labels: string[];
+}
+
+export interface ChangedFile {
+	filename: string;
+	status: string;
+	patch: string | undefined;
+	previousFilename: string | undefined;
+}
+
+export interface Annotation {
+	message: string;
+	file?: string;
+	line?: number;
+	column?: number;
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function isCount(value: unknown): value is number {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function shown(path: string): string {
+	return SHOWABLE.test(path) ? path : 'a file with an unsafe name';
+}
+
+function escapeData(value: string): string {
+	return value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+}
+
+function escapeProperty(value: string): string {
+	return escapeData(value).replaceAll(':', '%3A').replaceAll(',', '%2C');
+}
+
+export function errorCommand(annotation: Annotation): string {
+	const properties = [
+		annotation.file === undefined ? undefined : `file=${escapeProperty(annotation.file)}`,
+		annotation.line === undefined ? undefined : `line=${annotation.line}`,
+		annotation.column === undefined ? undefined : `col=${annotation.column}`
+	].filter((property) => property !== undefined);
+	const head = properties.length === 0 ? '::error' : `::error ${properties.join(',')}`;
+	return `${head}::${escapeData(annotation.message)}`;
+}
+
+function fail(message: string): never {
+	throw new GuardrailError(message);
+}
+
+function repositoryName(env: Environment): string {
+	const repository = env.GITHUB_REPOSITORY ?? '';
+	const segments = repository.split('/');
+	const valid =
+		segments.length === 2 &&
+		segments.every(
+			(segment) =>
+				segment.length > 0 &&
+				segment.length <= 100 &&
+				segment !== '.' &&
+				segment !== '..' &&
+				/^[A-Za-z0-9_.-]+$/u.test(segment)
+		);
+	if (!valid) fail(INVALID_REPOSITORY);
+	if (env.GITHUB_API_URL !== undefined && env.GITHUB_API_URL.replace(/\/$/u, '') !== API_URL) {
+		fail(INVALID_REPOSITORY);
+	}
+	return repository;
+}
+
+export function eventPullRequestNumber(env: Environment): number {
+	if (!PULL_REQUEST_EVENTS.has(env.GITHUB_EVENT_NAME ?? '')) fail(INVALID_EVENT);
+	const path = env.GITHUB_EVENT_PATH;
+	let event: unknown;
+	try {
+		if (!path || statSync(path).size > MAX_EVENT_BYTES) fail(INVALID_EVENT);
+		event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path)));
+	} catch {
+		fail(INVALID_EVENT);
+	}
+	if (!isRecord(event) || !isRecord(event.pull_request)) fail(INVALID_EVENT);
+	const { number } = event;
+	if (!isCount(number) || number === 0 || event.pull_request.number !== number) {
+		fail(INVALID_EVENT);
+	}
+	return number;
+}
+
+async function boundedText(response: Response): Promise<string> {
+	const declared = response.headers.get('content-length');
+	if (declared !== null && (!/^\d+$/u.test(declared) || Number(declared) > MAX_RESPONSE_BYTES)) {
+		fail(REQUEST_FAILED);
+	}
+	if (response.body === null) fail(REQUEST_FAILED);
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	const reader = response.body.getReader();
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > MAX_RESPONSE_BYTES) {
+				await reader.cancel();
+				fail(REQUEST_FAILED);
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const bytes = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+function parseAuthor(value: unknown): Author | undefined {
+	if (!isRecord(value)) return undefined;
+	const { login, type } = value;
+	return typeof login === 'string' && typeof type === 'string' ? { login, type } : undefined;
+}
+
+function parseLabelNames(value: unknown): string[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const names = value.map((label) =>
+		isRecord(label) && typeof label.name === 'string' ? label.name : undefined
+	);
+	return names.every((name) => name !== undefined) ? names : undefined;
+}
+
+function sha(value: unknown): string | undefined {
+	return isRecord(value) && typeof value.sha === 'string' && SHA.test(value.sha)
+		? value.sha
+		: undefined;
+}
+
+function parseChangedFile(value: unknown): ChangedFile {
+	if (!isRecord(value)) fail(INVALID_FILES_DATA);
+	const { filename, status, patch, previous_filename: previous } = value;
+	if (typeof filename !== 'string' || typeof status !== 'string' || !FILE_STATUSES.has(status)) {
+		fail(INVALID_FILES_DATA);
+	}
+	if (patch !== undefined && patch !== null && typeof patch !== 'string') fail(INVALID_FILES_DATA);
+	if (previous !== undefined && typeof previous !== 'string') fail(INVALID_FILES_DATA);
+	if ((status === 'renamed' || status === 'copied') && previous === undefined) {
+		fail(INVALID_FILES_DATA);
+	}
+	return {
+		filename,
+		status,
+		patch: typeof patch === 'string' ? patch : undefined,
+		previousFilename: previous
+	};
+}
+
+export class GitHub {
+	readonly repository: string;
+	readonly #token: string;
+	readonly #fetch: Fetch;
+
+	constructor(env: Environment, fetcher: Fetch) {
+		this.repository = repositoryName(env);
+		const token = env.GUARDRAILS_TOKEN ?? '';
+		if (token === '') fail(MISSING_TOKEN);
+		this.#token = token;
+		this.#fetch = fetcher;
+	}
+
+	async #request(
+		method: 'GET' | 'POST' | 'DELETE',
+		path: string,
+		accept: 'json' | 'html',
+		body?: unknown
+	): Promise<string> {
+		let response: Response;
+		try {
+			response = await this.#fetch(`${API_URL}${path}`, {
+				method,
+				headers: {
+					Accept: accept === 'json' ? 'application/vnd.github+json' : 'text/html',
+					Authorization: `Bearer ${this.#token}`,
+					'User-Agent': 'pr-guardrails',
+					'X-GitHub-Api-Version': '2022-11-28',
+					...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+				},
+				body: body === undefined ? null : JSON.stringify(body),
+				redirect: 'error',
+				signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+			});
+		} catch {
+			fail(REQUEST_FAILED);
+		}
+		const type = response.headers.get('content-type') ?? '';
+		const expected = accept === 'json' ? /^application\/json(?:\s*;|$)/iu : /^text\/html(?:\s*;|$)/iu;
+		if (response.status !== 200 || response.redirected || !expected.test(type)) {
+			fail(REQUEST_FAILED);
+		}
+		try {
+			return await boundedText(response);
+		} catch {
+			fail(REQUEST_FAILED);
+		}
+	}
+
+	async #json(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<unknown> {
+		const text = await this.#request(method, path, 'json', body);
+		try {
+			return JSON.parse(text);
+		} catch {
+			fail(REQUEST_FAILED);
+		}
+	}
+
+	async pullRequest(number: number): Promise<PullRequest> {
+		const value = await this.#json('GET', `/repos/${this.repository}/pulls/${number}`);
+		if (!isRecord(value) || value.number !== number) fail(INVALID_PR_DATA);
+		const { title, body, base, labels, changed_files: changedFiles } = value;
+		const author = parseAuthor(value.user);
+		const labelNames = parseLabelNames(labels);
+		const headSha = sha(value.head);
+		const baseSha = sha(base);
+		if (
+			!isRecord(base) ||
+			!isRecord(base.repo) ||
+			base.repo.full_name !== this.repository ||
+			typeof title !== 'string' ||
+			title.length === 0 ||
+			title.length > MAX_TITLE_LENGTH ||
+			(body !== null && typeof body !== 'string') ||
+			(typeof body === 'string' && body.length > MAX_BODY_LENGTH) ||
+			author === undefined ||
+			labelNames === undefined ||
+			headSha === undefined ||
+			baseSha === undefined ||
+			!isCount(changedFiles)
+		) {
+			fail(INVALID_PR_DATA);
+		}
+		return {
+			number,
+			title,
+			body: body ?? '',
+			author,
+			headSha,
+			baseSha,
+			changedFiles,
+			labels: labelNames
+		};
+	}
+
+	async changedFiles(pullRequest: PullRequest): Promise<ChangedFile[]> {
+		if (pullRequest.changedFiles > MAX_FILES) fail(TOO_MANY_FILES);
+		const pages = Math.max(1, Math.ceil(pullRequest.changedFiles / PAGE_SIZE));
+		const files: ChangedFile[] = [];
+		for (let page = 1; page <= pages; page++) {
+			const value = await this.#json(
+				'GET',
+				`/repos/${this.repository}/pulls/${pullRequest.number}/files?per_page=${PAGE_SIZE}&page=${page}`
+			);
+			if (!Array.isArray(value)) fail(INVALID_FILES_DATA);
+			files.push(...value.map(parseChangedFile));
+		}
+		const names = new Set(files.map((file) => file.filename));
+		if (names.size !== files.length || files.length !== pullRequest.changedFiles) {
+			fail(INCOMPLETE_FILES);
+		}
+		const after = await this.pullRequest(pullRequest.number);
+		if (
+			after.headSha !== pullRequest.headSha ||
+			after.baseSha !== pullRequest.baseSha ||
+			after.changedFiles !== pullRequest.changedFiles
+		) {
+			fail(MOVED_DURING_CHECK);
+		}
+		return files;
+	}
+
+	async labels(number: number): Promise<string[]> {
+		const names: string[] = [];
+		for (let page = 1; page <= MAX_LABEL_PAGES; page++) {
+			const value = await this.#json(
+				'GET',
+				`/repos/${this.repository}/issues/${number}/labels?per_page=${PAGE_SIZE}&page=${page}`
+			);
+			const pageNames = parseLabelNames(value);
+			if (pageNames === undefined) fail(INVALID_LABELS_DATA);
+			names.push(...pageNames);
+			if (pageNames.length < PAGE_SIZE) return names;
+		}
+		fail(INVALID_LABELS_DATA);
+	}
+
+	async addLabel(number: number, name: string): Promise<void> {
+		await this.#json('POST', `/repos/${this.repository}/issues/${number}/labels`, {
+			labels: [name]
+		});
+	}
+
+	async removeLabel(number: number, name: string): Promise<void> {
+		await this.#json(
+			'DELETE',
+			`/repos/${this.repository}/issues/${number}/labels/${encodeURIComponent(name)}`
+		);
+	}
+
+	async renderMarkdown(text: string): Promise<string> {
+		try {
+			return await this.#request('POST', '/markdown', 'html', {
+				text,
+				mode: 'gfm',
+				context: this.repository
+			});
+		} catch {
+			fail(INVALID_BODY_HTML);
+		}
+	}
+}
