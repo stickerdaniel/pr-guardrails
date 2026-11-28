@@ -1,0 +1,42 @@
+{
+	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
+	"description": "Shared update schedule, security handling and pr-guardrails pin updates.",
+	"schedule": ["before 6am on Monday"],
+	"updateNotScheduled": false,
+	"vulnerabilityAlerts": {
+		"enabled": true,
+		"labels": ["security"],
+		"schedule": ["at any time"],
+		"updateNotScheduled": true
+	},
+	"customManagers": [
+		{
+			"customType": "regex",
+			"description": "The pr-guardrails preset pin with its strict version marker",
+			"managerFilePatterns": ["/(^|/)renovate\\.json$/"],
+			"matchStrings": [
+				"\"github>stickerdaniel/pr-guardrails#(?<currentDigest>[0-9a-f]{40})\"\\s*\\]\\s*,\\s*\"description\"\\s*:\\s*\"pr-guardrails (?<currentValue>v\\d+\\.\\d+\\.\\d+)\""
+			],
+			"depNameTemplate": "stickerdaniel/pr-guardrails",
+			"datasourceTemplate": "github-tags",
+			"versioningTemplate": "semver"
+		}
+	],
+	"packageRules": [
+		{
+			"description": "The custom manager owns the SHA-pinned pr-guardrails preset",
+			"matchManagers": ["renovate-config"],
+			"matchPackageNames": ["stickerdaniel/pr-guardrails"],
+			"enabled": false
+		},
+		{
+			"description": "pr-guardrails action and preset pins move in one reviewed pull request",
+			"matchManagers": ["github-actions", "custom.regex"],
+			"matchPackageNames": ["stickerdaniel/pr-guardrails"],
+			"groupName": "pr-guardrails",
+			"groupSlug": "pr-guardrails",
+			"pinDigests": true,
+			"automerge": false
+		}
+	]
+}
