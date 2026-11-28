@@ -48,12 +48,15 @@ const SAFE_EVENT_VALUES = new Set([
 	'github.event.pull_request.head.sha',
 	'github.event.pull_request.base.sha'
 ]);
-const EVENT_REFERENCE = /github\s*\.\s*(?:event(?:\s*\.\s*[\w-]+|\s*\[[^\]]*\])+|head_ref)/gu;
+const EVENT_REFERENCE = /github\s*\.\s*(?:event\b(?:\s*\.\s*[\w-]+|\s*\[[^\]]*\])*|head_ref\b)/gu;
 const CANDIDATE_FETCH = /gh\s+pr\s+checkout|refs\/pull\/|pull\/\$\{\{/u;
 const TRUSTED_REFS = new Set(['${{ github.workflow_sha }}', '${{ github.sha }}']);
 const MATRIX_RUNNER = /^\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}$/u;
 const HOSTED_RUNNER =
 	/^(?:ubuntu-(?:latest|slim|\d{2}\.\d{2}(?:-arm)?)|windows-(?:latest|\d{4}(?:-vs\d{4})?|11-arm)|macos-(?:latest|\d{2})(?:-(?:intel|large|xlarge))?)$/u;
+const MAX_CALL_DEPTH = 10;
+const PRIVILEGED_ENV_RULE =
+	'Under a privileged event, env for a run step may hold only the pull request number and the head and base SHA from the event.';
 const QUEUE_IGNORE =
 	'^unexpected.key."queue".for."concurrency".section[.].expected.one.of."cancel-in-progress",."group"$';
 
@@ -173,8 +176,26 @@ function parsePermissions(value: unknown): Permissions | undefined {
 	};
 }
 
-function stepLabel(location: Location, index: number): string {
-	return `${shown(location.file)}: step ${index + 1} of job ${shown(location.job)}`;
+interface JobContext {
+	triggers: readonly string[];
+	matching: readonly WorkflowException[] | undefined;
+	ceiling: Permissions | undefined;
+	caller: string | undefined;
+	chain: readonly string[];
+	workflowEnv: unknown;
+	workflowPermissions: Permissions | undefined;
+}
+
+function calledFrom(context: JobContext): string {
+	return context.caller === undefined ? '' : ` called from ${context.caller}`;
+}
+
+function jobLabel(location: Location, context: JobContext): string {
+	return `${shown(location.file)}: job ${shown(location.job)}${calledFrom(context)}`;
+}
+
+function stepLabel(location: Location, index: number, context: JobContext): string {
+	return `${shown(location.file)}: step ${index + 1} of job ${shown(location.job)}${calledFrom(context)}`;
 }
 
 function checkRemoteRef(ref: string, label: string, scan: Scan): void {
@@ -194,19 +215,19 @@ function checkRemoteRef(ref: string, label: string, scan: Scan): void {
 	}
 }
 
-function checkShell(run: unknown, label: string, privileged: boolean, scan: Scan): void {
-	if (typeof run !== 'string') return;
-	for (const match of run.matchAll(EXPRESSION)) {
-		const references = [...(match[1] ?? '').matchAll(EVENT_REFERENCE)].map((reference) =>
-			reference[0].replace(/\s+/gu, '')
-		);
-		if (references.some((reference) => !SAFE_EVENT_VALUES.has(reference))) {
-			scan.errors.push({ message: `${label} interpolates event data in a shell script.` });
-			return;
-		}
-	}
-	if (privileged && CANDIDATE_FETCH.test(run)) {
-		scan.errors.push({ message: `${label} fetches pull request code on a privileged event.` });
+function holdsEventText(value: unknown): boolean {
+	if (isRecord(value)) return Object.values(value).some(holdsEventText);
+	if (typeof value !== 'string') return false;
+	return [...value.matchAll(EXPRESSION)].some((match) =>
+		[...(match[1] ?? '').matchAll(EVENT_REFERENCE)].some(
+			(reference) => !SAFE_EVENT_VALUES.has(reference[0].replace(/\s+/gu, ''))
+		)
+	);
+}
+
+function checkRunText(run: unknown, label: string, scan: Scan): void {
+	if (holdsEventText(run)) {
+		scan.errors.push({ message: `${label} interpolates event data in a shell script.` });
 	}
 }
 
@@ -242,7 +263,7 @@ function checkLocalAction(reference: string, label: string, scan: Scan): void {
 		const stepName = `${shown(manifestPath)}: step ${index + 1}`;
 		if (!isRecord(step)) return;
 		if (typeof step.uses === 'string') checkUses(step.uses, stepName, scan);
-		checkShell(step.run, stepName, false, scan);
+		checkRunText(step.run, stepName, scan);
 	});
 }
 
@@ -283,35 +304,102 @@ function isTrustedCheckout(step: Record<string, unknown>): boolean {
 	);
 }
 
+function intersect(left: readonly string[], right: readonly string[]): string[] {
+	if (left.includes('write-all')) return [...right];
+	if (right.includes('write-all')) return [...left];
+	return left.filter((scope) => right.includes(scope));
+}
+
+function narrow(permissions: Permissions | undefined, ceiling: Permissions | undefined): Permissions | undefined {
+	if (ceiling === undefined) return permissions;
+	if (permissions === undefined) return ceiling;
+	return { writes: intersect(permissions.writes, ceiling.writes) };
+}
+
+function checkCalledWorkflow(
+	reference: string,
+	location: Location,
+	permissions: Permissions | undefined,
+	context: JobContext,
+	matching: readonly WorkflowException[],
+	used: Set<WorkflowException>,
+	scan: Scan
+): void {
+	const name = jobLabel(location, context);
+	const file = reference.slice(2);
+	const text = /^\.\/\.github\/workflows\/[^/]+\.ya?ml$/u.test(reference)
+		? readRegularFile(scan.workspace, file)
+		: undefined;
+	if (text === undefined) {
+		scan.errors.push({ message: `${name} calls ${shown(file)}, which could not be read.` });
+		return;
+	}
+	if (context.chain.includes(file)) return;
+	if (context.chain.length >= MAX_CALL_DEPTH) {
+		scan.errors.push({
+			message: `${name} calls ${shown(file)} beyond ${MAX_CALL_DEPTH} nested workflow files.`
+		});
+		return;
+	}
+	const workflow = parseYaml(text);
+	if (!isRecord(workflow) || !isRecord(workflow.jobs)) {
+		scan.errors.push({ message: `${name} calls ${shown(file)}, which could not be parsed as a workflow.` });
+		return;
+	}
+	const workflowPermissions =
+		workflow.permissions === undefined ? undefined : parsePermissions(workflow.permissions);
+	const called: JobContext = {
+		triggers: context.triggers,
+		matching,
+		ceiling: permissions,
+		caller: `${shown(location.file)} job ${shown(location.job)}`,
+		chain: [...context.chain, file],
+		workflowEnv: workflow.env,
+		workflowPermissions
+	};
+	for (const [jobId, job] of Object.entries(workflow.jobs)) {
+		if (!isRecord(job)) {
+			scan.errors.push({ message: `${name} calls ${shown(file)}, whose job ${shown(jobId)} could not be parsed.` });
+			continue;
+		}
+		checkJob({ file, job: jobId }, job, called, [], used, scan);
+	}
+}
+
 function checkJob(
 	location: Location,
 	job: Record<string, unknown>,
-	workflowPermissions: Permissions | undefined,
-	triggers: readonly string[],
+	context: JobContext,
 	exceptions: readonly WorkflowException[],
 	used: Set<WorkflowException>,
 	scan: Scan
 ): void {
-	const name = `${shown(location.file)}: job ${shown(location.job)}`;
-	const jobPermissions = job.permissions === undefined ? workflowPermissions : parsePermissions(job.permissions);
-	if (jobPermissions === undefined) {
+	const entry = context.caller === undefined;
+	const name = jobLabel(location, context);
+	const declared = job.permissions === undefined ? context.workflowPermissions : parsePermissions(job.permissions);
+	const jobPermissions = narrow(declared, context.ceiling);
+	if (entry && jobPermissions === undefined) {
 		scan.errors.push({ message: `${name} has no explicit permissions.` });
 	}
 	const writes = jobPermissions?.writes ?? [];
+	const { triggers } = context;
 	const pullRequest = triggers.some((event) => PULL_REQUEST_EVENTS.has(event));
 	const privileged = PRIVILEGED_EVENTS.filter((event) => triggers.includes(event));
-	const matching = exceptions.filter(
-		(exception) =>
-			exception.path === location.file &&
-			exception.job === location.job &&
-			privileged.some((event) => event === exception.event)
-	);
+	const matching =
+		context.matching ??
+		exceptions.filter(
+			(exception) =>
+				exception.path === location.file &&
+				exception.job === location.job &&
+				privileged.some((event) => event === exception.event)
+		);
 	for (const exception of matching) used.add(exception);
 
 	if (typeof job.uses === 'string') {
-		if (!job.uses.startsWith('./')) checkRemoteRef(job.uses, name, scan);
-		else if (!/^\.\/\.github\/workflows\/[^/]+\.ya?ml$/u.test(job.uses) || readRegularFile(scan.workspace, job.uses.slice(2)) === undefined) {
-			scan.errors.push({ message: `${name} calls a local workflow that could not be read.` });
+		if (job.uses.startsWith('./')) {
+			checkCalledWorkflow(job.uses, location, jobPermissions, context, matching, used, scan);
+		} else if (entry) {
+			checkRemoteRef(job.uses, name, scan);
 		}
 	} else if (pullRequest) {
 		const labels = runnerLabels(job);
@@ -326,8 +414,8 @@ function checkJob(
 		}
 	}
 	for (const event of privileged) {
-		const exception = matching.find((entry) => entry.event === event);
-		if (event === 'workflow_run' && exception === undefined) {
+		const exception = matching.find((candidate) => candidate.event === event);
+		if (entry && event === 'workflow_run' && exception === undefined) {
 			scan.errors.push({ message: `${name} runs on workflow_run without an exception.` });
 		}
 		if (writes.some((scope) => !exception?.permissions.has(scope))) {
@@ -338,11 +426,13 @@ function checkJob(
 	const steps = Array.isArray(job.steps) ? job.steps : [];
 	steps.forEach((step, index) => {
 		if (!isRecord(step)) return;
-		const label = stepLabel(location, index);
+		const label = stepLabel(location, index, context);
 		if (typeof step.uses === 'string') {
-			checkUses(step.uses, label, scan);
+			if (entry) checkUses(step.uses, label, scan);
 			if (privileged.length > 0 && /^actions\/checkout@/u.test(step.uses)) {
-				const allowed = privileged.every((event) => matching.some((entry) => entry.event === event && entry.checkout));
+				const allowed = privileged.every((event) =>
+					matching.some((candidate) => candidate.event === event && candidate.checkout)
+				);
 				if (!allowed) {
 					scan.errors.push({ message: `${label} checks out code on a privileged event without an exception.` });
 				} else if (!isTrustedCheckout(step)) {
@@ -350,7 +440,14 @@ function checkJob(
 				}
 			}
 		}
-		checkShell(step.run, label, privileged.length > 0, scan);
+		if (entry) checkRunText(step.run, label, scan);
+		if (privileged.length === 0 || typeof step.run !== 'string') return;
+		if (CANDIDATE_FETCH.test(step.run)) {
+			scan.errors.push({ message: `${label} fetches pull request code on a privileged event.` });
+		}
+		if ([step.env, job.env, context.workflowEnv].some(holdsEventText)) {
+			scan.errors.push({ message: `${label} passes event data to a shell step through env. ${PRIVILEGED_ENV_RULE}` });
+		}
 	});
 }
 
@@ -376,12 +473,21 @@ function checkWorkflow(
 	if (workflow.permissions !== undefined && workflowPermissions === undefined) {
 		scan.errors.push({ message: `${shown(file)} has unreadable permissions.` });
 	}
+	const context: JobContext = {
+		triggers,
+		matching: undefined,
+		ceiling: undefined,
+		caller: undefined,
+		chain: [file],
+		workflowEnv: workflow.env,
+		workflowPermissions
+	};
 	for (const [jobId, job] of Object.entries(workflow.jobs)) {
 		if (!isRecord(job)) {
 			scan.errors.push({ message: `${shown(file)}: job ${shown(jobId)} could not be parsed.` });
 			continue;
 		}
-		checkJob({ file, job: jobId }, job, workflowPermissions, triggers, exceptions, used, scan);
+		checkJob({ file, job: jobId }, job, context, exceptions, used, scan);
 	}
 }
 
