@@ -349,7 +349,7 @@ describe('workflow lint', () => {
 	});
 
 	const RULE =
-		'Under a privileged event, a job takes from the event only the pull request number and the head and base SHA, outside if and name.';
+		'Under a privileged event, a workflow takes from the event only the pull request number and the head and base SHA, outside if, name and run-name.';
 	const TITLE = '${{ github.event.pull_request.title }}';
 	const SCRIPT = `actions/github-script@${'c'.repeat(40)}`;
 	const ACTION = `octo/deploy@${'d'.repeat(40)}`;
@@ -380,6 +380,17 @@ describe('workflow lint', () => {
 		['step env', privileged(labelJob('', `      - env:\n          BODY: ${TITLE}\n        run: bash -c "$BODY"\n`)), [held('steps[0].env.BODY')]],
 		['job env', privileged(labelJob('    env:\n      BODY: ${{ github.head_ref }}\n')), [held('env.BODY')]],
 		['workflow env', privileged(labelJob(''), 'env:\n  BODY: ${{ toJSON(github.event) }}\n'), [held('workflow env.BODY')]],
+		['workflow concurrency.group', privileged(labelJob(''), `concurrency:\n  group: ${TITLE}\n  cancel-in-progress: true\n`), [held('workflow concurrency.group')]],
+		[
+			'workflow concurrency.cancel-in-progress',
+			privileged(labelJob(''), 'concurrency:\n  group: label\n  cancel-in-progress: ${{ github.event.pull_request.draft }}\n'),
+			[held('workflow concurrency.cancel-in-progress')]
+		],
+		[
+			'a workflow_call input default',
+			workflow(`${TARGET}\n  workflow_call:\n    inputs:\n      command:\n        type: string\n        default: ${TITLE}`, labelJob(''), 'permissions: {}\n'),
+			[held('workflow on.workflow_call.inputs.command.default')]
+		],
 		['container.image', privileged(labelJob(`    container:\n      image: ${TITLE}\n`)), [held('container.image')]],
 		['the container shorthand', privileged(labelJob(`    container: ${TITLE}\n`)), [held('container')]],
 		['container.options', privileged(labelJob(`    container:\n      image: node:24\n      options: --hostname ${TITLE}\n`)), [held('container.options')]],
@@ -426,6 +437,11 @@ describe('workflow lint', () => {
 			'    env:\n      PR: ${{ github.event.pull_request.number }}\n';
 		const step = `      - uses: ${SCRIPT}\n        with:\n          script: core.info('\${{ github.event.pull_request.head.sha }} \${{ github.sha }}')\n`;
 		expect(await lintLabel(privileged(labelJob(values, step)))).toEqual([]);
+	});
+
+	it('passes the title in run-name and the number in the workflow concurrency group', async () => {
+		const top = `run-name: ${TITLE}\nconcurrency:\n  group: label-\${{ github.event.pull_request.number }}\n  cancel-in-progress: true\n`;
+		expect(await lintLabel(privileged(labelJob(''), top))).toEqual([]);
 	});
 
 	it('passes readable github context values, a github literal and contexts that only end in github', async () => {

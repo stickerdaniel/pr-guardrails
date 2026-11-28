@@ -59,9 +59,9 @@ const HOSTED_RUNNER =
 	/^(?:ubuntu-(?:latest|slim|\d{2}\.\d{2}(?:-arm)?)|windows-(?:latest|\d{4}(?:-vs\d{4})?|11-arm)|macos-(?:latest|\d{2})(?:-(?:intel|large|xlarge))?)$/u;
 const MAX_CALL_DEPTH = 10;
 const PRIVILEGED_EVENT_RULE =
-	'Under a privileged event, a job takes from the event only the pull request number and the head and base SHA, outside if and name.';
+	'Under a privileged event, a workflow takes from the event only the pull request number and the head and base SHA, outside if, name and run-name.';
 const UNREAD_PATH = /^(?:steps\[\d+\]\.)?(?:if|name)$|^steps\[\d+\]\.run$/u;
-const WORKFLOW_KEYS = ['env', 'defaults'] as const;
+const UNREAD_WORKFLOW_KEYS = new Set(['run-name', 'jobs']);
 const QUEUE_IGNORE =
 	'^unexpected.key."queue".for."concurrency".section[.].expected.one.of."cancel-in-progress",."group"$';
 
@@ -481,7 +481,9 @@ function checkJob(
 		}
 	}
 	if (privileged.length > 0) {
-		const workflowPaths = WORKFLOW_KEYS.flatMap((key) => eventTextPaths(context.workflow[key], `workflow ${key}`));
+		const workflowPaths = Object.entries(context.workflow).flatMap(([key, value]) =>
+			UNREAD_WORKFLOW_KEYS.has(key) ? [] : eventTextPaths(value, `workflow ${key}`)
+		);
 		for (const value of [...workflowPaths, ...eventTextPaths(job, '')]) {
 			scan.errors.push({ message: `${name} holds event data in ${value}. ${PRIVILEGED_EVENT_RULE}` });
 		}
