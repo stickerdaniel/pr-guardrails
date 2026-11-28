@@ -18,7 +18,7 @@ jobs:
           check: metadata
 ```
 
-`check` selects the check. `metadata-checks` defaults to `title,english,regression`. Set `rendered-paths` for media. `fragment-directory` defaults to `changelog.d`. The verdict takes `expected-jobs` and `job-results`. The [action file](action.yml) defines the optional inputs. Run labels in a separate job with `pull-requests: write`.
+`check` selects the check. `metadata-checks` defaults to `title,english,regression`. Set `rendered-paths` for media. `fragment-directory` defaults to `changelog.d`. The verdict takes `expected-jobs` and `job-results`. The [action file](action.yml) defines the optional inputs. Run labels in a separate job with `pull-requests: write`. Each `workflow-exceptions` entry covers one job, in a called workflow too.
 
 Extend the Renovate preset with the release version in `description`. Renovate reads the version there and moves both pins.
 
