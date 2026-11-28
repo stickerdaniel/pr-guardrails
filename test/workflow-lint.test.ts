@@ -162,6 +162,16 @@ describe('workflow lint', () => {
 		);
 	});
 
+	it.each([
+		['index access', "${{ github[format('head_{0}', 'ref')] }}"],
+		['the bare object', '${{ toJSON(github) }}']
+	])('fails %s of the github context in a shell script', async (_label, expression) => {
+		const jobs = readJob(`      - run: echo "${expression}"\n`);
+		expect((await lint(workspace({ '.github/workflows/ci.yml': workflow(PR, jobs) }))).errors).toEqual([
+			'.github/workflows/ci.yml: step 1 of job build interpolates event data in a shell script.'
+		]);
+	});
+
 	it('fails an unreviewed write and a candidate checkout on pull_request_target', async () => {
 		const jobs = readJob(
 			checkoutStep('        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n'),
@@ -276,6 +286,41 @@ describe('workflow lint', () => {
 		expect((await lint(root, LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([
 			`.github/workflows/label.yml: step 1 of job label ${ENV_RULE}`
 		]);
+	});
+
+	it.each([
+		['index access', "${{ github['event']['pull_request']['title'] }}"],
+		['the bare object', '${{ toJSON(github) }}'],
+		['a wildcard', "${{ join(github.*, ' ') }}"],
+		['an index after a safe chain', "${{ github.event.pull_request['title'] }}"],
+		['a member after a safe value', '${{ github.event.pull_request.head.sha.length }}'],
+		['a spaced head_ref in upper case', '${{ GITHUB . HEAD_REF }}'],
+		['a literal that holds the closing braces', "${{ format('}}{0}', github.event.pull_request.title) }}"]
+	])('fails %s of the github context in privileged env', async (_label, expression) => {
+		const text = workflow(TARGET, envJob(` env:\n          BODY: ${expression}\n       `), 'permissions: {}\n');
+		expect((await lint(workspace({ '.github/workflows/label.yml': text }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([
+			`.github/workflows/label.yml: step 1 of job label ${ENV_RULE}`
+		]);
+	});
+
+	it('passes readable github context values, a github literal and contexts that only end in github', async () => {
+		const values = [
+			'${{ github.sha }}',
+			'${{ github.repository }}',
+			'${{ github.event_name }}',
+			'${{ github.event.number }}',
+			'${{ github.event.pull_request.number }}',
+			'${{ github . event . pull_request . head . sha }}',
+			'${{ github.event.pull_request.base.sha }}',
+			"${{ contains(github.ref, 'github') }}",
+			'${{ steps.github.outputs.ref }}'
+		];
+		const text = workflow(
+			TARGET,
+			`  label:\n    runs-on: ubuntu-latest\n    permissions:\n      pull-requests: write\n    steps:\n      - id: github\n        run: echo "ref=main" >> "$GITHUB_OUTPUT"\n      - env:\n          BODY: ${values.join(' ')}\n        run: bash -c "$BODY"\n`,
+			'permissions: {}\n'
+		);
+		expect((await lint(workspace({ '.github/workflows/label.yml': text }), LABEL_EXCEPTION('.github/workflows/label.yml', 'label'))).errors).toEqual([]);
 	});
 
 	it('passes the number and SHAs in env, event text for a uses step, and event text on pull_request', async () => {

@@ -41,14 +41,17 @@ const JOB_ID = /^[A-Za-z_][A-Za-z0-9_-]*$/u;
 const FULL_SHA = /^[0-9a-f]{40}$/u;
 const REMOTE_ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@(?<ref>[^@\s]+)$/u;
 const DOCKER_DIGEST = /^docker:\/\/[^@\s]+@sha256:[0-9a-f]{64}$/u;
-const EXPRESSION = /\$\{\{([\s\S]*?)\}\}/gu;
 const SAFE_EVENT_VALUES = new Set([
-	'github.event.number',
-	'github.event.pull_request.number',
-	'github.event.pull_request.head.sha',
-	'github.event.pull_request.base.sha'
+	'event.number',
+	'event.pull_request.number',
+	'event.pull_request.head.sha',
+	'event.pull_request.base.sha'
 ]);
-const EVENT_REFERENCE = /github\s*\.\s*(?:event\b(?:\s*\.\s*[\w-]+|\s*\[[^\]]*\])*|head_ref\b)/gu;
+const STRING_LITERAL = /'(?:[^']|'')*'/gu;
+const GITHUB_CONTEXT = /github/giu;
+const IDENTIFIER_CHARACTER = /[A-Za-z0-9_-]/u;
+const MEMBER = /^\s*\.\s*/u;
+const NAME = /^[A-Za-z_][A-Za-z0-9_-]*/u;
 const CANDIDATE_FETCH = /gh\s+pr\s+checkout|refs\/pull\/|pull\/\$\{\{/u;
 const TRUSTED_REFS = new Set(['${{ github.workflow_sha }}', '${{ github.sha }}']);
 const MATRIX_RUNNER = /^\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}$/u;
@@ -215,14 +218,64 @@ function checkRemoteRef(ref: string, label: string, scan: Scan): void {
 	}
 }
 
+function expressions(text: string): string[] {
+	const found: string[] = [];
+	let start = text.indexOf('${{');
+	while (start !== -1) {
+		let cursor = start + 3;
+		let end = -1;
+		while (cursor < text.length) {
+			if (text[cursor] === "'") {
+				const literal = text.slice(cursor).match(/^'(?:[^']|'')*'?/u)?.[0] ?? "'";
+				cursor += literal.length;
+			} else if (text.startsWith('}}', cursor)) {
+				end = cursor;
+				break;
+			} else {
+				cursor++;
+			}
+		}
+		found.push(text.slice(start + 3, end === -1 ? text.length : end));
+		if (end === -1) break;
+		start = text.indexOf('${{', end + 2);
+	}
+	return found;
+}
+
+function isReadableGithubUse(code: string, start: number): boolean {
+	let cursor = start + 'github'.length;
+	const names: string[] = [];
+	for (;;) {
+		const member = MEMBER.exec(code.slice(cursor));
+		if (member === null) break;
+		const name = NAME.exec(code.slice(cursor + member[0].length));
+		if (name === null) return false;
+		names.push(name[0].toLowerCase());
+		cursor += member[0].length + name[0].length;
+	}
+	const [first] = names;
+	if (first === undefined || first === 'head_ref') return false;
+	if (first !== 'event') return true;
+	return !/^\s*\[/u.test(code.slice(cursor)) && SAFE_EVENT_VALUES.has(names.join('.'));
+}
+
+function refusesGithubUse(expression: string): boolean {
+	const code = expression.replace(STRING_LITERAL, (literal) => ' '.repeat(literal.length));
+	return [...code.matchAll(GITHUB_CONTEXT)].some((match) => {
+		const before = code.slice(0, match.index).trimEnd().at(-1);
+		const after = code[match.index + match[0].length];
+		const isContext =
+			before !== '.' &&
+			!(before !== undefined && IDENTIFIER_CHARACTER.test(code[match.index - 1] ?? '')) &&
+			!(after !== undefined && IDENTIFIER_CHARACTER.test(after));
+		return isContext && !isReadableGithubUse(code, match.index);
+	});
+}
+
 function holdsEventText(value: unknown): boolean {
 	if (isRecord(value)) return Object.values(value).some(holdsEventText);
 	if (typeof value !== 'string') return false;
-	return [...value.matchAll(EXPRESSION)].some((match) =>
-		[...(match[1] ?? '').matchAll(EVENT_REFERENCE)].some(
-			(reference) => !SAFE_EVENT_VALUES.has(reference[0].replace(/\s+/gu, ''))
-		)
-	);
+	return expressions(value).some(refusesGithubUse);
 }
 
 function checkRunText(run: unknown, label: string, scan: Scan): void {
