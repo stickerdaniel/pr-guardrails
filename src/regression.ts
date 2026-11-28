@@ -1,4 +1,3 @@
-import { titleShape } from './title';
 
 export interface RegressionInput {
 	title: string;
@@ -15,6 +14,7 @@ export interface RegressionResult {
 export const MISSING_VERDICT =
 	'Put a plain-text `Regression guard: added <name>`, `covered by <name>`, or `not warranted, <reason>` verdict at the start of the body, immediately after an optional `Closes #N` line, and replace the placeholder.';
 
+const FIX_TITLE = /^fix(?:\([^)]+\))?!?: /u;
 const ISSUE_CLOSURE = /^Closes #\d+$/u;
 const VERDICT = /^Regression guard: (?:(added|covered by) (.+)|not warranted, (.+))$/u;
 const PLACEHOLDERS = new Set(['name', 'one-line reason', 'reason', 'todo', 'tbd', 'fixme']);
@@ -45,7 +45,7 @@ export function checkRegressionGuard(input: RegressionInput): RegressionResult {
 	if (input.author.endsWith('[bot]') || input.author.startsWith('app/')) {
 		return { required: false, valid: true, message: 'Bot-authored PR; verdict not required.' };
 	}
-	if (titleShape(input.title)?.type !== 'fix') {
+	if (!FIX_TITLE.test(input.title)) {
 		return {
 			required: false,
 			valid: true,

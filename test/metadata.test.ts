@@ -332,7 +332,7 @@ describe('metadata regression verdict', () => {
 		}
 	);
 
-	it.each(['fixtures(auth): Refresh samples', 'Fix(auth): Correct callback', 'fixup docs', 'feat: Add search'])(
+	it.each(['fixtures(auth): Refresh samples', 'Fix(auth): Correct callback', 'fixup docs', 'feat: Add search', 'fix(): Add small fix'])(
 		'exempts the non-fix title %s',
 		async (title) => {
 			expect((await regression('', title)).exitCode).toBe(0);
