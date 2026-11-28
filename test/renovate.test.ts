@@ -45,7 +45,7 @@ describe('Renovate preset', () => {
 			timeout: 120_000
 		});
 		expect(result.status, result.stdout + result.stderr).toBe(0);
-	});
+	}, 120_000);
 
 	it('schedules regular updates before 06:00 on Monday', () => {
 		setSystemTime(new Date('2026-11-30T05:30:00Z'));

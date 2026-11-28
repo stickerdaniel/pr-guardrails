@@ -485,5 +485,5 @@ describe('shipped bundle', () => {
 		const failing = run('feat: add company search');
 		expect(failing.status).toBe(1);
 		expect(failing.stdout).toContain(`::error::${LOWERCASE_SUBJECT}`);
-	});
+	}, 120_000);
 });
