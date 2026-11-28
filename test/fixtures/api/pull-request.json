@@ -1,0 +1,63 @@
+{
+	"url": "https://api.github.com/repos/stickerdaniel/linkedin-mcp-server/pulls/1562",
+	"id": 5536387486,
+	"node_id": "PR_kwDOOYrAVM8AAAABSf6Rng",
+	"html_url": "https://github.com/stickerdaniel/linkedin-mcp-server/pull/1562",
+	"number": 1562,
+	"state": "closed",
+	"locked": false,
+	"title": "fix(person): Load all skills with wheel scroll",
+	"created_at": "2026-11-28T03:49:49Z",
+	"updated_at": "2026-11-28T10:05:58Z",
+	"draft": false,
+	"additions": 470,
+	"deletions": 11,
+	"changed_files": 15,
+	"commits": 5,
+	"user": {
+		"login": "octocat",
+		"id": 1,
+		"node_id": "MDQ6VXNlcjE=",
+		"type": "User",
+		"user_view_type": "public",
+		"site_admin": false
+	},
+	"body": "This changes the person loader.",
+	"labels": [
+		{
+			"id": 8447953276,
+			"node_id": "LA_kwDOOYrAVM8AAAAB94mJfA",
+			"url": "https://api.github.com/repos/stickerdaniel/linkedin-mcp-server/labels/bug",
+			"name": "bug",
+			"description": "Something isn't working",
+			"color": "d73a4a",
+			"default": true,
+			"archived_at": null,
+			"archived_by": null
+		}
+	],
+	"head": {
+		"label": "octocat:fix-wheel",
+		"ref": "fix/590-skills-wheel-load",
+		"sha": "a14ff6d51e481392e6e85ff246995af83722ac78",
+		"repo": {
+			"id": 1448687437,
+			"node_id": "R_kgDOVlk3TQ",
+			"name": "linkedin-mcp-server",
+			"full_name": "octocat/linkedin-mcp-server",
+			"private": false
+		}
+	},
+	"base": {
+		"label": "stickerdaniel:main",
+		"ref": "main",
+		"sha": "0e12514ce3ed408e0b5def05bab42361875852c1",
+		"repo": {
+			"id": 965394516,
+			"node_id": "R_kgDOOYrAVA",
+			"name": "linkedin-mcp-server",
+			"full_name": "stickerdaniel/linkedin-mcp-server",
+			"private": false
+		}
+	}
+}

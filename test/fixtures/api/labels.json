@@ -1,0 +1,13 @@
+[
+	{
+		"id": 8447953276,
+		"node_id": "LA_kwDOOYrAVM8AAAAB94mJfA",
+		"url": "https://api.github.com/repos/stickerdaniel/linkedin-mcp-server/labels/bug",
+		"name": "bug",
+		"color": "d73a4a",
+		"default": true,
+		"description": "Something isn't working",
+		"archived_at": null,
+		"archived_by": null
+	}
+]

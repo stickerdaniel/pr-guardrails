@@ -1,0 +1,26 @@
+[
+	{
+		"sha": "d99d317c82fed7d5cb4f4b6c5b1456fabc6bb4fd",
+		"filename": "changelog.d/1562.fix.md",
+		"status": "added",
+		"additions": 1,
+		"deletions": 0,
+		"changes": 1,
+		"blob_url": "https://github.com/stickerdaniel/linkedin-mcp-server/blob/a14ff6d51e481392e6e85ff246995af83722ac78/changelog.d%2F1562.fix.md",
+		"raw_url": "https://github.com/stickerdaniel/linkedin-mcp-server/raw/a14ff6d51e481392e6e85ff246995af83722ac78/changelog.d%2F1562.fix.md",
+		"contents_url": "https://api.github.com/repos/stickerdaniel/linkedin-mcp-server/contents/changelog.d%2F1562.fix.md?ref=a14ff6d51e481392e6e85ff246995af83722ac78",
+		"patch": "@@ -0,0 +1 @@\n+get_person_profile returns every skill instead of only the first ten or so."
+	},
+	{
+		"sha": "80918b8c091153c74164c6dd99af74acf8d0927b",
+		"filename": "linkedin_mcp_server/linkedin/fields.py",
+		"status": "modified",
+		"additions": 2,
+		"deletions": 1,
+		"changes": 3,
+		"blob_url": "https://github.com/stickerdaniel/linkedin-mcp-server/blob/a14ff6d51e481392e6e85ff246995af83722ac78/linkedin_mcp_server%2Flinkedin%2Ffields.py",
+		"raw_url": "https://github.com/stickerdaniel/linkedin-mcp-server/raw/a14ff6d51e481392e6e85ff246995af83722ac78/linkedin_mcp_server%2Flinkedin%2Ffields.py",
+		"contents_url": "https://api.github.com/repos/stickerdaniel/linkedin-mcp-server/contents/linkedin_mcp_server%2Flinkedin%2Ffields.py?ref=a14ff6d51e481392e6e85ff246995af83722ac78",
+		"patch": "@@ -1 +1 @@\n-a\n+b"
+	}
+]

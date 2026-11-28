@@ -1,0 +1,236 @@
+import { afterAll, describe, expect, it } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { MISSING_ACTIONLINT } from '../src/main';
+import { INVALID_EXCEPTIONS } from '../src/workflow-lint';
+import { runAction } from './fixtures/github';
+
+const ACTIONLINT = process.env.GUARDRAILS_ACTIONLINT ?? Bun.which('actionlint') ?? '';
+const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
+const SETUP_BUN = 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0';
+const WORKSPACES = mkdtempSync(path.join(tmpdir(), 'pr-guardrails-lint-'));
+let workspaceCount = 0;
+
+afterAll(() => rmSync(WORKSPACES, { recursive: true, force: true }));
+
+function workspace(files: Record<string, string>): string {
+	workspaceCount++;
+	const root = path.join(WORKSPACES, `workspace-${workspaceCount}`);
+	for (const [file, text] of Object.entries(files)) {
+		mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+		writeFileSync(path.join(root, file), text);
+	}
+	mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true });
+	return root;
+}
+
+async function lint(root: string, exceptions = '') {
+	return runAction({
+		inputs: { check: 'workflow-lint', 'workflow-exceptions': exceptions },
+		env: {
+			GITHUB_EVENT_NAME: 'pull_request',
+			GITHUB_WORKSPACE: root,
+			GUARDRAILS_ACTIONLINT: ACTIONLINT,
+			GUARDRAILS_TOKEN: ''
+		}
+	});
+}
+
+function workflow(on: string, jobs: string, permissions = 'permissions:\n  contents: read\n'): string {
+	return `name: CI\non:\n${on}\n${permissions}jobs:\n${jobs}`;
+}
+
+const PR = '  pull_request:';
+const TARGET = '  pull_request_target:\n    types: [opened, edited, reopened, synchronize]';
+const readJob = (steps: string, extra = '') =>
+	`  build:\n    runs-on: ubuntu-latest\n${extra}    steps:\n${steps}`;
+const checkoutStep = (options = '') => `      - uses: ${CHECKOUT}\n${options}`;
+
+describe('workflow lint', () => {
+	it('finds actionlint for these tests', () => {
+		expect(ACTIONLINT).not.toBe('');
+	});
+
+	it('passes a read-only workflow with pinned refs, local actions and hosted runners', async () => {
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(
+				`${PR}\n  push:\n    branches: [main]`,
+				[
+					readJob(`${checkoutStep('        with:\n          persist-credentials: false\n')}      - uses: ./.github/actions/setup\n      - run: echo "$PR" "\${{ github.event.pull_request.number }}"\n        env:\n          PR: \${{ github.event.pull_request.title }}\n`),
+					'  matrix:\n    strategy:\n      matrix:\n        runner: [ubuntu-24.04, macos-15, windows-2025]\n    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo ok\n',
+					'  reuse:\n    uses: ./.github/workflows/reusable.yml\n'
+				].join('')
+			),
+			'.github/workflows/reusable.yml': workflow('  workflow_call:', readJob('      - run: echo reused\n')),
+			'.github/actions/setup/action.yml': `name: Setup\ndescription: Set up Bun\nruns:\n  using: composite\n  steps:\n    - uses: ${SETUP_BUN}\n    - shell: bash\n      run: bun --version\n`
+		});
+		const run = await lint(root);
+		expect(run.errors).toEqual([]);
+		expect(run.exitCode).toBe(0);
+	});
+
+	it('reports an actionlint syntax error as an annotation on the file', async () => {
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, `${readJob('      - run: echo ok\n')}    runs-onn: ubuntu-latest\n`)
+		});
+		const run = await lint(root);
+		expect(run.exitCode).toBe(1);
+		expect(run.lines.some((line) => line.startsWith('::error file=.github/workflows/ci.yml,line=') && line.includes('runs-onn'))).toBe(true);
+	});
+
+	it('ignores an actionlint configuration from the checkout', async () => {
+		const root = workspace({
+			'.github/actionlint.yaml': 'paths:\n  .github/workflows/**/*.yml:\n    ignore: [".*"]\n',
+			'.github/workflows/ci.yml': workflow(PR, `${readJob('      - run: echo ok\n')}    runs-onn: ubuntu-latest\n`)
+		});
+		expect((await lint(root)).exitCode).toBe(1);
+	});
+
+	it('accepts concurrency.queue, which actionlint 1.7.12 does not know', async () => {
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n'), 'permissions:\n  contents: read\nconcurrency:\n  group: ci\n  queue: max\n')
+		});
+		expect((await lint(root)).errors).toEqual([]);
+	});
+
+	it.each([
+		['a step tag', readJob('      - uses: actions/checkout@v4\n'), 'step 1 of job build uses a reference that is not a full commit SHA.'],
+		['a step branch', readJob('      - uses: actions/checkout@main\n'), 'step 1 of job build uses a reference that is not a full commit SHA.'],
+		['an expression ref', readJob('      - uses: actions/checkout@${{ github.sha }}\n'), 'step 1 of job build uses a reference built from an expression.'],
+		['a Docker tag', readJob('      - uses: docker://alpine:3\n'), 'step 1 of job build uses a Docker image without a sha256 digest.'],
+		['a reusable workflow tag', '  call:\n    uses: octo/repo/.github/workflows/ci.yml@v1\n', 'job call uses a reference that is not a full commit SHA.']
+	])('fails %s', async (_label, jobs, message) => {
+		const run = await lint(workspace({ '.github/workflows/ci.yml': workflow(PR, jobs) }));
+		expect(run.errors).toContain(`.github/workflows/ci.yml: ${message}`);
+	});
+
+	it('passes a Docker image with a digest', async () => {
+		const jobs = readJob(`      - uses: docker://alpine@sha256:${'a'.repeat(64)}\n`);
+		expect((await lint(workspace({ '.github/workflows/ci.yml': workflow(PR, jobs) }))).errors).toEqual([]);
+	});
+
+	it('fails a mutable ref inside a local composite action', async () => {
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, readJob('      - uses: ./tools/setup\n')),
+			'tools/setup/action.yaml': 'name: Setup\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: oven-sh/setup-bun@v2\n'
+		});
+		expect((await lint(root)).errors).toContain('tools/setup/action.yaml: step 1 uses a reference that is not a full commit SHA.');
+	});
+
+	it('fails a local action that cannot be read', async () => {
+		const root = workspace({ '.github/workflows/ci.yml': workflow(PR, readJob('      - uses: ./missing\n')) });
+		expect((await lint(root)).errors).toContain('.github/workflows/ci.yml: step 1 of job build uses a local action that could not be read.');
+	});
+
+	it.each([
+		['inherited workflow write', 'permissions:\n  contents: write\n', ''],
+		['inherited write-all', 'permissions: write-all\n', ''],
+		['job write', 'permissions:\n  contents: read\n', '    permissions:\n      pull-requests: write\n']
+	])('fails %s on a pull request event', async (_label, permissions, jobPermissions) => {
+		const root = workspace({ '.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n', jobPermissions), permissions) });
+		expect((await lint(root)).errors).toContain('.github/workflows/ci.yml: job build requests write permissions on a pull request event.');
+	});
+
+	it('passes write permissions on a push-only workflow', async () => {
+		const root = workspace({
+			'.github/workflows/release.yml': workflow('  push:\n    branches: [main]', readJob('      - run: echo ok\n'), 'permissions:\n  contents: write\n')
+		});
+		expect((await lint(root)).errors).toEqual([]);
+	});
+
+	it('fails a job without explicit permissions', async () => {
+		const root = workspace({ '.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n'), '') });
+		expect((await lint(root)).errors).toContain('.github/workflows/ci.yml: job build has no explicit permissions.');
+	});
+
+	it.each([
+		['self-hosted', '[self-hosted, linux]'],
+		['an expression', '${{ vars.RUNNER }}'],
+		['a group', '\n      group: large']
+	])('fails a %s runner on a pull request event', async (_label, runner) => {
+		const jobs = `  build:\n    runs-on: ${runner}\n    steps:\n      - run: echo ok\n`;
+		expect((await lint(workspace({ '.github/workflows/ci.yml': workflow(PR, jobs) }))).errors).toContain(
+			'.github/workflows/ci.yml: job build runs on a runner that is not a GitHub-hosted label.'
+		);
+	});
+
+	it('fails pull request event data interpolated into a shell script', async () => {
+		const jobs = readJob('      - run: echo "${{ github.event.pull_request.head.ref }}" "${{ github.head_ref }}"\n');
+		expect((await lint(workspace({ '.github/workflows/ci.yml': workflow(PR, jobs) }))).errors).toContain(
+			'.github/workflows/ci.yml: step 1 of job build interpolates event data in a shell script.'
+		);
+	});
+
+	it('fails an unreviewed write and a candidate checkout on pull_request_target', async () => {
+		const jobs = readJob(
+			checkoutStep('        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n'),
+			'    permissions:\n      pull-requests: write\n'
+		);
+		const errors = (await lint(workspace({ '.github/workflows/label.yml': workflow(TARGET, jobs, 'permissions: {}\n') }))).errors;
+		expect(errors).toContain('.github/workflows/label.yml: job build requests write permissions on pull_request_target without an exception.');
+		expect(errors).toContain('.github/workflows/label.yml: step 1 of job build checks out code on a privileged event without an exception.');
+	});
+
+	it('passes the reviewed label exception and fails a broader write', async () => {
+		const exception = JSON.stringify([
+			{ path: '.github/workflows/label.yml', job: 'label', event: 'pull_request_target', permissions: { 'pull-requests': 'write' } }
+		]);
+		const job = (permissions: string) =>
+			`  label:\n    runs-on: ubuntu-latest\n    permissions:\n${permissions}    steps:\n      - uses: stickerdaniel/pr-guardrails@${'b'.repeat(40)}\n        with:\n          check: labels\n`;
+		const narrow = workspace({ '.github/workflows/label.yml': workflow(TARGET, job('      pull-requests: write\n'), 'permissions: {}\n') });
+		expect((await lint(narrow, exception)).errors).toEqual([]);
+		const broad = workspace({ '.github/workflows/label.yml': workflow(TARGET, job('      pull-requests: write\n      contents: write\n'), 'permissions: {}\n') });
+		expect((await lint(broad, exception)).errors).toEqual([
+			'.github/workflows/label.yml: job label requests write permissions on pull_request_target without an exception.'
+		]);
+	});
+
+	it('requires a statically trusted ref when an exception allows checkout', async () => {
+		const exception = JSON.stringify([{ path: '.github/workflows/meta.yml', job: 'build', event: 'pull_request_target', checkout: true }]);
+		const head = readJob(checkoutStep('        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n          persist-credentials: false\n'));
+		expect((await lint(workspace({ '.github/workflows/meta.yml': workflow(TARGET, head) }), exception)).errors).toEqual([
+			'.github/workflows/meta.yml: step 1 of job build checks out a ref that is not statically trusted.'
+		]);
+		const trusted = readJob(checkoutStep('        with:\n          ref: ${{ github.workflow_sha }}\n          persist-credentials: false\n'));
+		expect((await lint(workspace({ '.github/workflows/meta.yml': workflow(TARGET, trusted) }), exception)).errors).toEqual([]);
+	});
+
+	it('fails any job on workflow_run without an exception', async () => {
+		const root = workspace({ '.github/workflows/after.yml': workflow('  workflow_run:\n    workflows: [CI]\n    types: [completed]', readJob('      - run: echo ok\n')) });
+		expect((await lint(root)).errors).toContain('.github/workflows/after.yml: job build runs on workflow_run without an exception.');
+	});
+
+	it('fails an exception that matches no job', async () => {
+		const exception = JSON.stringify([{ path: '.github/workflows/gone.yml', job: 'label', event: 'pull_request_target' }]);
+		const root = workspace({ '.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n')) });
+		expect((await lint(root, exception)).errors).toEqual([
+			'The exception for .github/workflows/gone.yml job label on pull_request_target matches no job.'
+		]);
+	});
+
+	it('fails a symlinked workflow file', async () => {
+		const root = workspace({ 'elsewhere.yml': workflow(PR, readJob('      - run: echo ok\n')) });
+		symlinkSync(path.join(root, 'elsewhere.yml'), path.join(root, '.github/workflows/ci.yml'));
+		expect((await lint(root)).errors).toContain('.github/workflows/ci.yml is not a regular file.');
+	});
+
+	it.each([
+		'{}',
+		'[{"path":".github/workflows/a.yml","job":"a","event":"push"}]',
+		'[{"path":".github/workflows/a.yml","job":"a","event":"pull_request_target","permissions":{"contents":"read"}}]',
+		'[{"path":"../a.yml","job":"a","event":"pull_request_target"}]',
+		'[{"path":".github/workflows/a.yml","job":"a","event":"pull_request_target","scopes":[]}]'
+	])('refuses the exception policy %s', async (exceptions) => {
+		const root = workspace({ '.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n')) });
+		expect((await lint(root, exceptions)).errors).toEqual([INVALID_EXCEPTIONS]);
+	});
+
+	it('refuses to run without actionlint', async () => {
+		const run = await runAction({
+			inputs: { check: 'workflow-lint' },
+			env: { GITHUB_WORKSPACE: workspace({}), GUARDRAILS_ACTIONLINT: '', GUARDRAILS_TOKEN: '' }
+		});
+		expect(run.errors).toEqual([MISSING_ACTIONLINT]);
+	});
+});
