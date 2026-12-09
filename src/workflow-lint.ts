@@ -64,6 +64,8 @@ const UNREAD_PATH = /^(?:steps\[\d+\]\.)?(?:if|name)$|^steps\[\d+\]\.run$/u;
 const UNREAD_WORKFLOW_KEYS = new Set(['run-name', 'jobs']);
 const QUEUE_IGNORE =
 	'^unexpected.key."queue".for."concurrency".section[.].expected.one.of."cancel-in-progress",."group"$';
+const SELF_ACTION_IGNORE = '^specifying.action."[$]/[^"@]*".in.invalid.format.because.ref.is.missing[.]';
+const LOCAL_ACTION = /^[.$]\//u;
 
 type PrivilegedEvent = (typeof PRIVILEGED_EVENTS)[number];
 
@@ -84,10 +86,15 @@ interface Location {
 	job: string;
 }
 
+interface ActionStep {
+	label: string;
+	step: Record<string, unknown>;
+}
+
 interface Scan {
 	workspace: string;
 	errors: Annotation[];
-	visitedActions: Set<string>;
+	actionSteps: Map<string, readonly ActionStep[]>;
 }
 
 function fail(message: string): never {
@@ -292,16 +299,23 @@ function checkRunText(run: unknown, label: string, scan: Scan): void {
 	}
 }
 
-function checkLocalAction(reference: string, label: string, scan: Scan): void {
+function localActionSteps(reference: string, label: string, scan: Scan): readonly ActionStep[] {
 	const relative = path.posix.normalize(reference.slice(2)).replace(/\/$/u, '');
 	if (relative.startsWith('..') || path.posix.isAbsolute(relative)) {
 		scan.errors.push({ message: `${label} uses a local action outside the checkout.` });
-		return;
+		return [];
 	}
 	const directory = relative === '.' ? '' : `${relative}/`;
 	const key = directory === '' ? '.' : relative;
-	if (scan.visitedActions.has(key)) return;
-	scan.visitedActions.add(key);
+	const visited = scan.actionSteps.get(key);
+	if (visited !== undefined) return visited;
+	scan.actionSteps.set(key, []);
+	const found = readLocalAction(directory, label, scan);
+	scan.actionSteps.set(key, found);
+	return found;
+}
+
+function readLocalAction(directory: string, label: string, scan: Scan): ActionStep[] {
 	const manifestPath = [`${directory}action.yml`, `${directory}action.yaml`].find(
 		(candidate) => readRegularFile(scan.workspace, candidate) !== undefined
 	);
@@ -309,28 +323,30 @@ function checkLocalAction(reference: string, label: string, scan: Scan): void {
 		manifestPath === undefined ? undefined : parseYaml(readRegularFile(scan.workspace, manifestPath) ?? '');
 	if (manifestPath === undefined || !isRecord(manifest) || !isRecord(manifest.runs)) {
 		scan.errors.push({ message: `${label} uses a local action that could not be read.` });
-		return;
+		return [];
 	}
 	const { using, steps, image } = manifest.runs;
 	if (using === 'docker' && typeof image === 'string' && image.startsWith('docker://')) {
 		checkRemoteRef(image, `${shown(manifestPath)}: runs.image`, scan);
 	}
-	if (using !== 'composite') return;
+	if (using !== 'composite') return [];
 	if (!Array.isArray(steps)) {
 		scan.errors.push({ message: `${shown(manifestPath)} has no composite steps.` });
-		return;
+		return [];
 	}
-	steps.forEach((step, index) => {
+	return steps.flatMap((step, index): ActionStep[] => {
 		const stepName = `${shown(manifestPath)}: step ${index + 1}`;
-		if (!isRecord(step)) return;
-		if (typeof step.uses === 'string') checkUses(step.uses, stepName, scan);
+		if (!isRecord(step)) return [];
+		const nested = typeof step.uses === 'string' ? checkUses(step.uses, stepName, scan) : [];
 		checkRunText(step.run, stepName, scan);
+		return [{ label: stepName, step }, ...nested];
 	});
 }
 
-function checkUses(reference: string, label: string, scan: Scan): void {
-	if (reference.startsWith('./')) checkLocalAction(reference, label, scan);
-	else checkRemoteRef(reference, label, scan);
+function checkUses(reference: string, label: string, scan: Scan): readonly ActionStep[] {
+	if (LOCAL_ACTION.test(reference)) return localActionSteps(reference, label, scan);
+	checkRemoteRef(reference, label, scan);
+	return [];
 }
 
 function runnerLabels(job: Record<string, unknown>): string[] | undefined {
@@ -489,28 +505,33 @@ function checkJob(
 		}
 	}
 
+	const checkPrivileged = ({ label, step }: ActionStep): void => {
+		if (privileged.length === 0) return;
+		if (typeof step.uses === 'string' && /^actions\/checkout@/u.test(step.uses)) {
+			const allowed = privileged.every((event) =>
+				matching.some((candidate) => candidate.event === event && candidate.checkout)
+			);
+			if (!allowed) {
+				scan.errors.push({ message: `${label} checks out code on a privileged event without an exception.` });
+			} else if (!isTrustedCheckout(step)) {
+				scan.errors.push({ message: `${label} checks out a ref that is not statically trusted.` });
+			}
+		}
+		if (typeof step.run === 'string' && CANDIDATE_FETCH.test(step.run)) {
+			scan.errors.push({ message: `${label} fetches pull request code on a privileged event.` });
+		}
+	};
+
 	const steps = Array.isArray(job.steps) ? job.steps : [];
 	steps.forEach((step, index) => {
 		if (!isRecord(step)) return;
 		const label = stepLabel(location, index, context);
-		if (typeof step.uses === 'string') {
-			if (entry) checkUses(step.uses, label, scan);
-			if (privileged.length > 0 && /^actions\/checkout@/u.test(step.uses)) {
-				const allowed = privileged.every((event) =>
-					matching.some((candidate) => candidate.event === event && candidate.checkout)
-				);
-				if (!allowed) {
-					scan.errors.push({ message: `${label} checks out code on a privileged event without an exception.` });
-				} else if (!isTrustedCheckout(step)) {
-					scan.errors.push({ message: `${label} checks out a ref that is not statically trusted.` });
-				}
-			}
-		}
+		const nested =
+			typeof step.uses === 'string' && (entry || LOCAL_ACTION.test(step.uses))
+				? checkUses(step.uses, label, scan)
+				: [];
 		if (entry) checkRunText(step.run, label, scan);
-		if (privileged.length === 0 || typeof step.run !== 'string') return;
-		if (CANDIDATE_FETCH.test(step.run)) {
-			scan.errors.push({ message: `${label} fetches pull request code on a privileged event.` });
-		}
+		[{ label, step }, ...nested].forEach(checkPrivileged);
 	});
 }
 
@@ -595,7 +616,7 @@ function runActionlint(actionlint: string, workspace: string, files: readonly st
 		writeFileSync(config, '');
 		const result = spawnSync(
 			actionlint,
-			['-config-file', config, '-ignore', QUEUE_IGNORE, '-format', '{{json .}}', ...files],
+			['-config-file', config, '-ignore', QUEUE_IGNORE, '-ignore', SELF_ACTION_IGNORE, '-format', '{{json .}}', ...files],
 			{
 				cwd: workspace,
 				encoding: 'utf8',
@@ -632,7 +653,7 @@ export interface LintOptions {
 
 export function lintWorkflows(options: LintOptions): Annotation[] {
 	const files = workflowFiles(options.workspace);
-	const scan: Scan = { workspace: options.workspace, errors: [], visitedActions: new Set() };
+	const scan: Scan = { workspace: options.workspace, errors: [], actionSteps: new Map() };
 	const used = new Set<WorkflowException>();
 	const readable: string[] = [];
 	for (const file of files) {
