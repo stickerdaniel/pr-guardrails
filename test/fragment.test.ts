@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { INCOMPLETE_FILES, INVALID_FILES_DATA, TOO_MANY_FILES } from '../src/github';
-import { INVALID_DIRECTORY } from '../src/fragment';
+import { INVALID_CATEGORIES, INVALID_DIRECTORY } from '../src/fragment';
 import {
 	FakeGitHub,
 	HUMAN_USER,
@@ -24,11 +24,15 @@ const added = (filename: string, patch: string | null = SENTENCE): FileSpec => (
 async function fragment(
 	title: string,
 	files: FileSpec[],
-	options: { user?: Record<string, string | number>; directory?: string } = {}
+	options: { user?: Record<string, string | number>; directory?: string; categories?: string } = {}
 ) {
 	const fake = fakeFor({ title, files: files.map(changedFile), user: options.user ?? HUMAN_USER });
 	return runAction({
-		inputs: { check: 'fragment', ...(options.directory === undefined ? {} : { 'fragment-directory': options.directory }) },
+		inputs: {
+			check: 'fragment',
+			...(options.directory === undefined ? {} : { 'fragment-directory': options.directory }),
+			...(options.categories === undefined ? {} : { 'fragment-categories': options.categories })
+		},
 		fake
 	});
 }
@@ -116,6 +120,47 @@ describe('fragment requirement', () => {
 	it.each(['', '/abs', '../up', 'a/../b'])('refuses the directory %j', async (directory) => {
 		expect((await fragment('feat: Add it', [], { directory })).errors).toEqual([INVALID_DIRECTORY]);
 	});
+});
+
+describe('fragment categories', () => {
+	const towncrier = JSON.stringify({ feat: 'added', fix: 'fixed', perf: 'fixed' });
+	const withBreaking = JSON.stringify({ breaking: 'removal', feat: 'feature' });
+
+	it.each([
+		['feat: Add company search', 'added'],
+		['fix: Keep search order', 'fixed'],
+		['perf: Cache the parse', 'fixed'],
+		['feat!: Replace the public contract', 'added']
+	])('requires the mapped category for %s', async (title, category) => {
+		expect((await fragment(title, [CODE], { categories: towncrier })).errors).toEqual([missing(category)]);
+		expect((await fragment(title, [CODE, added(own(category))], { categories: towncrier })).exitCode).toBe(0);
+	});
+
+	it.each(['docs: Explain setup', 'docs!: Remove an old workflow'])('needs no fragment for the unmapped %s', async (title) => {
+		expect((await fragment(title, [CODE], { categories: towncrier })).exitCode).toBe(0);
+	});
+
+	it.each([
+		['feat!: Replace it', 'removal'],
+		['chore!: Drop Python 3.11', 'removal'],
+		['feat: Add it', 'feature']
+	])('maps breaking before the type: %s', async (title, category) => {
+		expect((await fragment(title, [CODE], { categories: withBreaking })).errors).toEqual([missing(category)]);
+	});
+
+	it('names only the mapped categories for a fragment of another category', async () => {
+		const run = await fragment('feat: Add it', [added(own('added')), added('changelog.d/7.feat.md')], { categories: towncrier });
+		expect(run.errors).toEqual([
+			'changelog.d/7.feat.md is not a fragment name. Use changelog.d/<PR number>.<type>.md with a type of added, fixed.'
+		]);
+	});
+
+	it.each(['nope', '[]', '{}', '{"feature":"added"}', '{"feat":"Added"}', '{"feat":"a.b"}', '{"feat":""}', '{"feat":1}'])(
+		'refuses the map %s',
+		async (categories) => {
+			expect((await fragment('feat: Add it', [CODE], { categories })).errors).toEqual([INVALID_CATEGORIES]);
+		}
+	);
 });
 
 describe('fragment content', () => {

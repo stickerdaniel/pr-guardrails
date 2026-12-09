@@ -1,5 +1,5 @@
 import { englishDiagnostics, englishPassNote, evaluateMetadata } from './english/metadata';
-import { checkFragments, parseDirectory } from './fragment';
+import { checkFragments, parseCategories, parseDirectory } from './fragment';
 import {
 	type Annotation,
 	type Environment,
@@ -27,6 +27,7 @@ export const INPUT_NAMES = [
 	'rendered-json-fields',
 	'media-waiver-label',
 	'fragment-directory',
+	'fragment-categories',
 	'expected-jobs',
 	'job-results',
 	'workflow-exceptions'
@@ -82,6 +83,7 @@ function parseInputs(env: Environment): Inputs {
 		'rendered-json-fields': read('rendered-json-fields'),
 		'media-waiver-label': read('media-waiver-label'),
 		'fragment-directory': read('fragment-directory'),
+		'fragment-categories': read('fragment-categories'),
 		'expected-jobs': read('expected-jobs'),
 		'job-results': read('job-results'),
 		'workflow-exceptions': read('workflow-exceptions')
@@ -171,6 +173,7 @@ async function renderedMedia(inputs: Inputs, runtime: Runtime): Promise<Outcome>
 
 async function fragment(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
 	const directory = parseDirectory(inputs['fragment-directory']);
+	const categories = parseCategories(inputs['fragment-categories']);
 	const github = new GitHub(runtime.env, runtime.fetch);
 	const pullRequest = await github.pullRequest(eventPullRequestNumber(runtime.env));
 	const files = await github.changedFiles(pullRequest);
@@ -179,7 +182,8 @@ async function fragment(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
 		title: pullRequest.title,
 		exempt: isRenovate(pullRequest.author),
 		files,
-		directory
+		directory,
+		categories
 	});
 	return errors(messages, messages.length === 0 ? ['Changelog fragments passed.'] : []);
 }
