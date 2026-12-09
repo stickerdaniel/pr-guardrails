@@ -29,6 +29,10 @@ inputs:
     description: Directory of changelog fragments.
     required: false
     default: changelog.d
+  fragment-categories:
+    description: JSON object that maps a title type, or breaking for a title with !, to its fragment category. Empty maps breaking, feat and fix to themselves.
+    required: false
+    default: ""
   expected-jobs:
     description: JSON array of the job IDs in needs that must succeed.
     required: false

@@ -1,19 +1,30 @@
-import { type ChangedFile, GuardrailError, shown } from './github';
-import { parseTitle } from './title';
+import { type ChangedFile, GuardrailError, isRecord, shown } from './github';
+import { ALLOWED_TYPES, type TitleType, parseTitle } from './title';
 
-export const FRAGMENT_TYPES = ['breaking', 'feat', 'fix'] as const;
-export type FragmentType = (typeof FRAGMENT_TYPES)[number];
+export const BREAKING = 'breaking';
+export type CategoryKey = TitleType | typeof BREAKING;
+export type CategoryMap = ReadonlyMap<CategoryKey, string>;
+
+export const DEFAULT_CATEGORIES: CategoryMap = new Map([
+	[BREAKING, 'breaking'],
+	['feat', 'feat'],
+	['fix', 'fix']
+]);
 
 export const MAX_FRAGMENT_CHARS = 90;
 export const INVALID_DIRECTORY =
 	'fragment-directory must be a repository-relative directory such as changelog.d.';
+export const INVALID_CATEGORIES = `fragment-categories must be a JSON object that maps ${BREAKING} or a title type (${ALLOWED_TYPES.join(', ')}) to a lowercase category name.`;
 
 const README = 'README.md';
 const NO_EOF_NEWLINE = '\\ No newline at end of file';
 const GITLINK = /^\+Subproject commit [0-9a-f]{40}$/u;
 const DIRECTORY = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
 const LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u{2028}\u{2029}]/u;
-const NAME = new RegExp(`^[1-9][0-9]*\\.(?:${FRAGMENT_TYPES.join('|')})\\.md$`, 'u');
+const CATEGORY = /^[a-z][a-z0-9_-]*$/u;
+const CATEGORY_KEYS: ReadonlySet<string> = new Set<CategoryKey>([BREAKING, ...ALLOWED_TYPES]);
+
+const isCategoryKey = (key: string): key is CategoryKey => CATEGORY_KEYS.has(key);
 
 export interface FragmentInput {
 	number: number;
@@ -21,6 +32,7 @@ export interface FragmentInput {
 	exempt: boolean;
 	files: readonly ChangedFile[];
 	directory: string;
+	categories: CategoryMap;
 }
 
 export function parseDirectory(value: string): string {
@@ -29,6 +41,27 @@ export function parseDirectory(value: string): string {
 		throw new GuardrailError(INVALID_DIRECTORY);
 	}
 	return directory;
+}
+
+export function parseCategories(value: string): CategoryMap {
+	if (value.trim() === '') return DEFAULT_CATEGORIES;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(value);
+	} catch {
+		throw new GuardrailError(INVALID_CATEGORIES);
+	}
+	if (!isRecord(parsed)) throw new GuardrailError(INVALID_CATEGORIES);
+	const entries = Object.entries(parsed);
+	if (entries.length === 0) throw new GuardrailError(INVALID_CATEGORIES);
+	const categories = new Map<CategoryKey, string>();
+	for (const [key, category] of entries) {
+		if (!isCategoryKey(key) || typeof category !== 'string' || !CATEGORY.test(category)) {
+			throw new GuardrailError(INVALID_CATEGORIES);
+		}
+		categories.set(key, category);
+	}
+	return categories;
 }
 
 function lines(patch: string): string[] {
@@ -57,15 +90,17 @@ function addedText(file: ChangedFile): string {
 		.trim();
 }
 
-export function requiredType(title: string): FragmentType | undefined {
+export function requiredCategory(title: string, categories: CategoryMap): string | undefined {
 	const parsed = parseTitle(title);
 	if (!parsed.valid) return undefined;
-	if (parsed.title.breaking) return 'breaking';
-	return parsed.title.type === 'feat' || parsed.title.type === 'fix' ? parsed.title.type : undefined;
+	if (parsed.title.breaking && categories.has(BREAKING)) return categories.get(BREAKING);
+	return categories.get(parsed.title.type);
 }
 
 export function checkFragments(input: FragmentInput): string[] {
-	const { directory, files, number } = input;
+	const { categories, directory, files, number } = input;
+	const names = [...new Set(categories.values())].sort();
+	const fragmentName = new RegExp(`^[1-9][0-9]*\\.(?:${names.join('|')})\\.md$`, 'u');
 	const prefix = `${directory}/`;
 	const own = `${prefix}${number}.`;
 	const errors: string[] = [];
@@ -77,11 +112,11 @@ export function checkFragments(input: FragmentInput): string[] {
 
 	for (const file of surviving) {
 		if (!file.filename.startsWith(prefix)) continue;
-		const name = file.filename.slice(prefix.length);
-		if (name === README) continue;
-		if (!NAME.test(name)) {
+		const fragment = file.filename.slice(prefix.length);
+		if (fragment === README) continue;
+		if (!fragmentName.test(fragment)) {
 			errors.push(
-				`${shown(file.filename)} is not a fragment name. Use ${prefix}<PR number>.<type>.md with a type of ${FRAGMENT_TYPES.join(', ')}.`
+				`${shown(file.filename)} is not a fragment name. Use ${prefix}<PR number>.<type>.md with a type of ${names.join(', ')}.`
 			);
 		} else if (!isTextFile(file)) {
 			errors.push(
@@ -100,7 +135,7 @@ export function checkFragments(input: FragmentInput): string[] {
 	}
 
 	const ownFragments = surviving.filter(
-		(file) => file.filename.startsWith(own) && NAME.test(file.filename.slice(prefix.length))
+		(file) => file.filename.startsWith(own) && fragmentName.test(file.filename.slice(prefix.length))
 	);
 	if (ownFragments.length > 1) {
 		errors.push(
@@ -108,7 +143,7 @@ export function checkFragments(input: FragmentInput): string[] {
 		);
 	}
 
-	const required = requiredType(input.title);
+	const required = requiredCategory(input.title, categories);
 	if (required === undefined) return errors;
 	if (input.exempt && !surviving.some((file) => file.filename.startsWith(own))) return errors;
 
