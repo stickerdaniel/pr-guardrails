@@ -22,6 +22,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify the action lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCK_VERSION: v0.5.1
+          LOCK_SHA256: 94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a
+        run: |
+          set -euo pipefail
+          gh release download "$LOCK_VERSION" --repo github/gh-actions-lock --pattern linux-amd64 --output "$RUNNER_TEMP/gh-actions-lock"
+          echo "$LOCK_SHA256  $RUNNER_TEMP/gh-actions-lock" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/gh-actions-lock"
+          "$RUNNER_TEMP/gh-actions-lock" --no-narrow --verify
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
@@ -48,6 +60,6 @@ jobs:
       - run: bun test
 
       - name: Lint this repository's workflows with the built action
-        uses: ./
+        uses: $/
         with:
           check: workflow-lint

@@ -110,9 +110,17 @@ describe('workflow lint', () => {
 		expect((await lint(workspace({ '.github/workflows/ci.yml': workflow(PR, jobs) }))).errors).toEqual([]);
 	});
 
-	it('fails a mutable ref inside a local composite action', async () => {
+	it('passes a pinned composite action at the repository root through $/', async () => {
 		const root = workspace({
-			'.github/workflows/ci.yml': workflow(PR, readJob('      - uses: ./tools/setup\n')),
+			'.github/workflows/ci.yml': workflow(PR, readJob('      - uses: $/\n')),
+			'action.yml': `name: Root\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: ${SETUP_BUN}\n`
+		});
+		expect((await lint(root)).errors).toEqual([]);
+	});
+
+	it.each(['./', '$/'])('fails a mutable ref inside a composite action at %stools/setup', async (prefix) => {
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, readJob(`      - uses: ${prefix}tools/setup\n`)),
 			'tools/setup/action.yaml': 'name: Setup\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: oven-sh/setup-bun@v2\n'
 		});
 		expect((await lint(root)).errors).toContain('tools/setup/action.yaml: step 1 uses a reference that is not a full commit SHA.');
@@ -180,6 +188,19 @@ describe('workflow lint', () => {
 		const errors = (await lint(workspace({ '.github/workflows/label.yml': workflow(TARGET, jobs, 'permissions: {}\n') }))).errors;
 		expect(errors).toContain('.github/workflows/label.yml: job build requests write permissions on pull_request_target without an exception.');
 		expect(errors).toContain('.github/workflows/label.yml: step 1 of job build checks out code on a privileged event without an exception.');
+	});
+
+	it.each(['./', '$/'])('fails a checkout inside a %s composite action on pull_request_target', async (prefix) => {
+		const setup = `name: Setup\ndescription: x\nruns:\n  using: composite\n  steps:\n    - uses: ${CHECKOUT}\n`;
+		const call = readJob(`      - uses: ${prefix}tools/setup\n`);
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, call),
+			'.github/workflows/label.yml': workflow(TARGET, call, 'permissions: {}\n'),
+			'tools/setup/action.yml': setup
+		});
+		expect((await lint(root)).errors).toEqual([
+			'tools/setup/action.yml: step 1 checks out code on a privileged event without an exception.'
+		]);
 	});
 
 	it('passes the reviewed label exception and fails a broader write', async () => {
