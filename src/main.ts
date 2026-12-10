@@ -1,5 +1,7 @@
 import { englishDiagnostics, englishPassNote, evaluateMetadata } from './english/metadata';
-import { checkFragments, parseCategories, parseDirectory } from './fragment';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { checkFragments, isRelativePath, parseCategories, parseDirectory, parsePaths } from './fragment';
 import {
 	type Annotation,
 	type Environment,
@@ -11,13 +13,22 @@ import {
 	isRecord
 } from './github';
 import { planLabels } from './labels';
+import { parseVersion, releaseNotes } from './release-notes';
 import { checkRegressionGuard } from './regression';
 import { hasComparison, mediaDiagnostic, parseRenderedPolicy, renderedFiles } from './rendered-media';
 import { HINT, isRenovate, titleDiagnostic } from './title';
 import { parseVerdictInput, verdictDiagnostics } from './verdict';
 import { lintWorkflows, parseExceptions } from './workflow-lint';
 
-export const MODES = ['metadata', 'labels', 'rendered-media', 'fragment', 'verdict', 'workflow-lint'] as const;
+export const MODES = [
+	'metadata',
+	'labels',
+	'rendered-media',
+	'fragment',
+	'release-notes',
+	'verdict',
+	'workflow-lint'
+] as const;
 export type Mode = (typeof MODES)[number];
 
 export const INPUT_NAMES = [
@@ -28,6 +39,10 @@ export const INPUT_NAMES = [
 	'media-waiver-label',
 	'fragment-directory',
 	'fragment-categories',
+	'fragment-paths',
+	'release-version',
+	'changelog',
+	'notes-file',
 	'expected-jobs',
 	'job-results',
 	'workflow-exceptions'
@@ -42,6 +57,10 @@ export const INVALID_INPUTS = 'The action inputs could not be read.';
 export const UNKNOWN_INPUT = 'The action received an input it does not define.';
 export const INVALID_MODE = `check must be one of ${MODES.join(', ')}.`;
 export const INVALID_METADATA_CHECKS = `metadata-checks must be a comma-separated subset of ${METADATA_CHECKS.join(', ')}.`;
+export const MISSING_WORKSPACE = 'The release-notes check needs GITHUB_WORKSPACE.';
+export const INVALID_CHANGELOG = 'changelog must be a repository-relative file such as CHANGELOG.md.';
+export const MISSING_NOTES_FILE = 'The release-notes check needs notes-file.';
+export const MISSING_CHANGELOG = 'The release-notes check could not read the changelog.';
 export const MISSING_ACTIONLINT = 'The workflow-lint check could not find actionlint.';
 export const UNEXPECTED_FAILURE = 'PR Guardrails failed unexpectedly.';
 
@@ -84,6 +103,10 @@ function parseInputs(env: Environment): Inputs {
 		'media-waiver-label': read('media-waiver-label'),
 		'fragment-directory': read('fragment-directory'),
 		'fragment-categories': read('fragment-categories'),
+		'fragment-paths': read('fragment-paths'),
+		'release-version': read('release-version'),
+		changelog: read('changelog'),
+		'notes-file': read('notes-file'),
 		'expected-jobs': read('expected-jobs'),
 		'job-results': read('job-results'),
 		'workflow-exceptions': read('workflow-exceptions')
@@ -174,18 +197,49 @@ async function renderedMedia(inputs: Inputs, runtime: Runtime): Promise<Outcome>
 async function fragment(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
 	const directory = parseDirectory(inputs['fragment-directory']);
 	const categories = parseCategories(inputs['fragment-categories']);
+	const paths = parsePaths(inputs['fragment-paths']);
 	const github = new GitHub(runtime.env, runtime.fetch);
 	const pullRequest = await github.pullRequest(eventPullRequestNumber(runtime.env));
 	const files = await github.changedFiles(pullRequest);
-	const messages = checkFragments({
+	const messages = await checkFragments({
 		number: pullRequest.number,
 		title: pullRequest.title,
 		exempt: isRenovate(pullRequest.author),
 		files,
 		directory,
-		categories
+		paths,
+		categories,
+		read: (file) => github.fileText(file, pullRequest.headSha)
 	});
 	return errors(messages, messages.length === 0 ? ['Changelog fragments passed.'] : []);
+}
+
+function release(inputs: Inputs, runtime: Runtime): Outcome {
+	const version = parseVersion(inputs['release-version']);
+	const directory = parseDirectory(inputs['fragment-directory']);
+	const changelogPath = inputs.changelog.trim();
+	if (!isRelativePath(changelogPath)) throw new GuardrailError(INVALID_CHANGELOG);
+	const notesFile = inputs['notes-file'].trim();
+	if (notesFile === '') throw new GuardrailError(MISSING_NOTES_FILE);
+	const workspace = runtime.env.GITHUB_WORKSPACE ?? '';
+	if (workspace === '') throw new GuardrailError(MISSING_WORKSPACE);
+	let changelog: string;
+	try {
+		changelog = readFileSync(path.join(workspace, changelogPath), 'utf8');
+	} catch {
+		throw new GuardrailError(MISSING_CHANGELOG);
+	}
+	let entries: string[];
+	try {
+		entries = readdirSync(path.join(workspace, directory));
+	} catch {
+		entries = [];
+	}
+	const pending = entries.filter((name) => name !== 'README.md' && !name.startsWith('.')).sort();
+	const result = releaseNotes({ version, changelog, changelogPath, directory, pending });
+	if (!result.valid) return errors(result.errors);
+	writeFileSync(path.resolve(workspace, notesFile), result.notes);
+	return errors([], [`The ${version} release notes passed and are in ${notesFile}.`]);
 }
 
 function verdict(inputs: Inputs): Outcome {
@@ -215,6 +269,8 @@ async function outcome(runtime: Runtime): Promise<Outcome> {
 			return renderedMedia(inputs, runtime);
 		case 'fragment':
 			return fragment(inputs, runtime);
+		case 'release-notes':
+			return release(inputs, runtime);
 		case 'verdict':
 			return verdict(inputs);
 		case 'workflow-lint':

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { INCOMPLETE_FILES, INVALID_FILES_DATA, TOO_MANY_FILES } from '../src/github';
-import { INVALID_CATEGORIES, INVALID_DIRECTORY } from '../src/fragment';
+import { INVALID_CATEGORIES, INVALID_DIRECTORY, INVALID_PATHS, TITLE_SOURCE } from '../src/fragment';
+import { FINAL_PERIOD, INVALID_SHAPE } from '../src/title';
 import {
 	FakeGitHub,
 	HUMAN_USER,
@@ -24,12 +25,24 @@ const added = (filename: string, patch: string | null = SENTENCE): FileSpec => (
 async function fragment(
 	title: string,
 	files: FileSpec[],
-	options: { user?: Record<string, string | number>; directory?: string; categories?: string } = {}
+	options: {
+		user?: Record<string, string | number>;
+		directory?: string;
+		categories?: string;
+		paths?: string;
+		contents?: Map<string, string | null>;
+	} = {}
 ) {
-	const fake = fakeFor({ title, files: files.map(changedFile), user: options.user ?? HUMAN_USER });
+	const fake = fakeFor({
+		title,
+		files: files.map(changedFile),
+		user: options.user ?? HUMAN_USER,
+		...(options.contents === undefined ? {} : { contents: options.contents })
+	});
 	return runAction({
 		inputs: {
 			check: 'fragment',
+			...(options.paths === undefined ? {} : { 'fragment-paths': options.paths }),
 			...(options.directory === undefined ? {} : { 'fragment-directory': options.directory }),
 			...(options.categories === undefined ? {} : { 'fragment-categories': options.categories })
 		},
@@ -99,8 +112,7 @@ describe('fragment requirement', () => {
 		'chore: Bump version to 4.26.0',
 		'chore(deps): Update pytest',
 		'perf: Cache the parse',
-		'ci: Pin an action',
-		'feat: Ends with a period.'
+		'ci: Pin an action'
 	])('needs no fragment for %s', async (title) => {
 		expect((await fragment(title, [CODE])).exitCode).toBe(0);
 	});
@@ -290,5 +302,105 @@ describe('fragment file inventory', () => {
 	])('fails malformed file data %j', async (filePages) => {
 		const value = Array.isArray(filePages) ? filePages : [filePages];
 		expect((await inventory(1, value)).errors).toEqual([INVALID_FILES_DATA]);
+	});
+});
+
+describe('fragment title', () => {
+	it.each([
+		['feat: Add caching.', FINAL_PERIOD],
+		['Add caching', INVALID_SHAPE]
+	])('fails the invalid title %j instead of waiving the fragment', async (title, diagnostic) => {
+		expect((await fragment(title, [CODE])).errors).toEqual([`${diagnostic} ${TITLE_SOURCE}`]);
+	});
+
+	it('lets Renovate keep an invalid title', async () => {
+		expect((await fragment('Update dependency x.', [CODE], { user: RENOVATE_USER })).exitCode).toBe(0);
+	});
+
+	it('follows a title-only edit from docs to fix', async () => {
+		expect((await fragment('docs: Update cache', [CODE])).exitCode).toBe(0);
+		expect((await fragment('fix: Update cache', [CODE])).errors).toEqual([missing('fix')]);
+	});
+});
+
+describe('fragment final content', () => {
+	const pending = 'changelog.d/1594.fix.md';
+	const longer = `${'x'.repeat(91)}\n`;
+
+	it('fails a pending fragment a later pull request grows to 91 characters', async () => {
+		const edit: FileSpec = { filename: pending, status: 'modified', patch: '@@ -1 +1 @@\n-Short.\n+Longer.' };
+		const run = await fragment('docs: Improve a release note', [edit], { contents: new Map([[pending, longer]]) });
+		expect(run.errors).toEqual([`${pending} is 91 characters long; the limit is 90. Keep the sentence to what changes for a user and put the details in the PR description.`]);
+	});
+
+	it('fails a renamed and edited pending fragment over the limit', async () => {
+		const renamed: FileSpec = { filename: 'changelog.d/1594.feat.md', status: 'renamed', previous_filename: pending, patch: '@@ -1 +1 @@\n-Short.\n+Longer.' };
+		const run = await fragment('docs: Recategorize a note', [renamed], { contents: new Map([['changelog.d/1594.feat.md', longer]]) });
+		expect(run.errors.at(0)).toStartWith('changelog.d/1594.feat.md is 91 characters long');
+	});
+
+	it('reads a pure rename without a patch', async () => {
+		const renamed: FileSpec = { filename: 'changelog.d/1594.feat.md', status: 'renamed', previous_filename: pending, patch: null };
+		const ok = new Map([['changelog.d/1594.feat.md', 'Search results keep their order.\n']]);
+		expect((await fragment('docs: Recategorize a note', [renamed], { contents: ok })).exitCode).toBe(0);
+		const tooLongRun = await fragment('docs: Recategorize a note', [renamed], { contents: new Map([['changelog.d/1594.feat.md', longer]]) });
+		expect(tooLongRun.errors.at(0)).toStartWith('changelog.d/1594.feat.md is 91 characters long');
+		const link = await fragment('docs: Recategorize a note', [renamed], { contents: new Map([['changelog.d/1594.feat.md', null]]) });
+		expect(link.errors).toEqual([notText('changelog.d/1594.feat.md')]);
+	});
+});
+
+describe('fragment paths', () => {
+	const cli = 'packages/create-saas-starter';
+	const plugin = 'packages/eslint-plugin';
+	const at = (filename: string, status = 'modified', previous?: string): FileSpec => ({
+		filename,
+		status,
+		patch: '@@ -1 +1 @@\n-a\n+b',
+		...(previous === undefined ? {} : { previous_filename: previous })
+	});
+	const run = (files: FileSpec[], pkg = plugin) =>
+		fragment('fix(lint): Keep the rule', files, { paths: `${pkg}/\n`, directory: `${pkg}/changelog.d` });
+	const need = (pkg: string) =>
+		`This pull request needs ${pkg}/changelog.d/${NUMBER}.fix.md with one user-facing sentence. If it already has a fragment of another type, rename that file and edit it. Do not run \`towncrier create\` again: a second run writes a numbered copy such as ${pkg}/changelog.d/${NUMBER}.fix.1.md, which this check rejects.`;
+
+	it('keeps the repository-wide requirement when empty', async () => {
+		expect((await fragment('fix: Keep it', [at('apps/web/src/app.ts')], { paths: '' })).errors).toEqual([missing('fix')]);
+	});
+
+	it('requires a fragment only for a change under a listed directory', async () => {
+		expect((await run([at('apps/web/src/app.ts')])).exitCode).toBe(0);
+		expect((await run([at(`${plugin}/src/index.js`)])).errors).toEqual([need(plugin)]);
+		expect((await run([at(`${plugin}/src/index.js`), added(`${plugin}/changelog.d/${NUMBER}.fix.md`)])).exitCode).toBe(0);
+	});
+
+	it('matches whole directory names only', async () => {
+		expect((await run([at(`${plugin}-example/index.js`)])).exitCode).toBe(0);
+	});
+
+	it.each([
+		['out of', 'apps/web/rule.js', `${plugin}/src/rule.js`],
+		['into', `${plugin}/src/rule.js`, 'apps/web/rule.js']
+	])('counts a move %s a listed directory', async (_label, filename, previous) => {
+		expect((await run([at(filename, 'renamed', previous)])).errors).toEqual([need(plugin)]);
+	});
+
+	it('requires a fragment in each package directory a pull request changes', async () => {
+		const files = [at(`${cli}/src/index.ts`), at(`${plugin}/src/index.js`), added(`${plugin}/changelog.d/${NUMBER}.fix.md`)];
+		expect((await run(files, cli)).errors).toEqual([need(cli)]);
+		expect((await run(files, plugin)).exitCode).toBe(0);
+	});
+
+	it('validates a changed fragment even when no listed code changed', async () => {
+		const long = added(`${plugin}/changelog.d/7.fix.md`, `@@ -0,0 +1 @@\n+${'x'.repeat(91)}`);
+		expect((await run([long])).errors.at(0)).toStartWith(`${plugin}/changelog.d/7.fix.md is 91 characters long`);
+	});
+
+	it('does not count a fragment edit as a package change', async () => {
+		expect((await run([at(`${plugin}/changelog.d/7.fix.md`)])).exitCode).toBe(0);
+	});
+
+	it.each(['/abs', '../up', 'a/../b'])('refuses the path %j', async (bad) => {
+		expect((await fragment('fix: Keep it', [CODE], { paths: bad })).errors).toEqual([INVALID_PATHS]);
 	});
 });

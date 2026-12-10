@@ -1,5 +1,5 @@
 name: PR Guardrails
-description: Check pull request metadata, labels, rendered media, changelog fragments, required jobs and workflow policy.
+description: Check pull request metadata, labels, rendered media, changelog fragments, release notes, required jobs and workflow policy.
 author: stickerdaniel
 branding:
   icon: shield
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   check:
-    description: The check to run. metadata, labels, rendered-media, fragment, verdict or workflow-lint.
+    description: The check to run. metadata, labels, rendered-media, fragment, release-notes, verdict or workflow-lint.
     required: true
   metadata-checks:
     description: Comma-separated metadata predicates. title, english and regression.
@@ -31,6 +31,22 @@ inputs:
     default: changelog.d
   fragment-categories:
     description: JSON object that maps a title type, or breaking for a title with !, to its fragment category. Empty maps breaking, feat and fix to themselves.
+    required: false
+    default: ""
+  fragment-paths:
+    description: Directories, one per line. A title-required fragment is needed only when the pull request changes a file under one of them. Empty requires it for every change.
+    required: false
+    default: ""
+  release-version:
+    description: Version the release-notes check reads from the changelog, such as 1.2.3.
+    required: false
+    default: ""
+  changelog:
+    description: Changelog file the release-notes check reads.
+    required: false
+    default: CHANGELOG.md
+  notes-file:
+    description: File the release-notes check writes the section to, relative to the workspace or absolute.
     required: false
     default: ""
   expected-jobs:

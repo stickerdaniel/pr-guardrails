@@ -9,6 +9,7 @@ export const REQUEST_FAILED = 'A GitHub API request failed.';
 export const INVALID_PR_DATA = 'Unable to read current pull request data.';
 export const INVALID_FILES_DATA = "Unable to read the pull request's changed files.";
 export const INVALID_LABELS_DATA = "Unable to read the pull request's labels.";
+export const INVALID_CONTENT_DATA = 'Unable to read a changelog fragment at the pull request head.';
 export const INVALID_BODY_HTML = 'Unable to read the rendered pull request description.';
 export const MAX_FILES = 3000;
 export const TOO_MANY_FILES = `This pull request changes more than ${MAX_FILES} files, which the files API cannot list in full. Split it into smaller pull requests.`;
@@ -334,6 +335,19 @@ export class GitHub {
 			fail(MOVED_DURING_CHECK);
 		}
 		return files;
+	}
+
+	async fileText(path: string, ref: string): Promise<string | undefined> {
+		const encoded = path.split('/').map(encodeURIComponent).join('/');
+		const value = await this.#json('GET', `/repos/${this.repository}/contents/${encoded}?ref=${ref}`);
+		if (!isRecord(value) || value.path !== path) fail(INVALID_CONTENT_DATA);
+		const { type, encoding, content } = value;
+		if (type !== 'file' || encoding !== 'base64' || typeof content !== 'string') return undefined;
+		try {
+			return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(content, 'base64'));
+		} catch {
+			return undefined;
+		}
 	}
 
 	async labels(number: number): Promise<string[]> {

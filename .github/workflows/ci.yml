@@ -59,6 +59,24 @@ jobs:
 
       - run: bun test
 
+      - name: Require the committed bundle to match the source
+        run: |
+          set -euo pipefail
+          bun run build
+          git diff --exit-code -- dist || { echo "::error::dist/guardrails.mjs is stale. Run bun run build and commit it."; exit 1; }
+
+      - name: Check folded release notes with the built action
+        uses: $/
+        with:
+          check: release-notes
+          release-version: 0.9.0
+          changelog: test/fixtures/release/CHANGELOG.md
+          fragment-directory: test/fixtures/release/changelog.d
+          notes-file: ${{ runner.temp }}/notes.md
+
+      - name: Require the 0.9.0 section in the written notes
+        run: grep -q 'Keep release notes scoped to the new version' "$RUNNER_TEMP/notes.md"
+
       - name: Lint this repository's workflows with the built action
         uses: $/
         with:

@@ -14,7 +14,10 @@ export const DEFAULT_CATEGORIES: CategoryMap = new Map([
 export const MAX_FRAGMENT_CHARS = 90;
 export const INVALID_DIRECTORY =
 	'fragment-directory must be a repository-relative directory such as changelog.d.';
+export const INVALID_PATHS =
+	'fragment-paths must list repository-relative directories, one per line, such as packages/cli.';
 export const INVALID_CATEGORIES = `fragment-categories must be a JSON object that maps ${BREAKING} or a title type (${ALLOWED_TYPES.join(', ')}) to a lowercase category name.`;
+export const TITLE_SOURCE = 'This check reads the changelog fragment type from the PR title.';
 
 const README = 'README.md';
 const NO_EOF_NEWLINE = '\\ No newline at end of file';
@@ -26,21 +29,36 @@ const CATEGORY_KEYS: ReadonlySet<string> = new Set<CategoryKey>([BREAKING, ...AL
 
 const isCategoryKey = (key: string): key is CategoryKey => CATEGORY_KEYS.has(key);
 
+export type ReadText = (path: string) => Promise<string | undefined>;
+
 export interface FragmentInput {
 	number: number;
 	title: string;
 	exempt: boolean;
 	files: readonly ChangedFile[];
 	directory: string;
+	paths: readonly string[];
 	categories: CategoryMap;
+	read: ReadText;
+}
+
+export function isRelativePath(value: string): boolean {
+	return DIRECTORY.test(value) && !value.split('/').some((segment) => /^\.+$/u.test(segment));
 }
 
 export function parseDirectory(value: string): string {
 	const directory = value.trim().replace(/\/+$/u, '');
-	if (!DIRECTORY.test(directory) || directory.split('/').some((segment) => /^\.+$/u.test(segment))) {
-		throw new GuardrailError(INVALID_DIRECTORY);
-	}
+	if (!isRelativePath(directory)) throw new GuardrailError(INVALID_DIRECTORY);
 	return directory;
+}
+
+export function parsePaths(value: string): string[] {
+	const paths = value
+		.split(/\r?\n/u)
+		.map((line) => line.trim().replace(/\/+$/u, ''))
+		.filter((line) => line !== '');
+	if (!paths.every(isRelativePath)) throw new GuardrailError(INVALID_PATHS);
+	return paths;
 }
 
 export function parseCategories(value: string): CategoryMap {
@@ -64,13 +82,13 @@ export function parseCategories(value: string): CategoryMap {
 	return categories;
 }
 
-function lines(patch: string): string[] {
-	const split = patch.split(new RegExp(LINE_BREAK, 'gu'));
+function lines(text: string): string[] {
+	const split = text.split(new RegExp(LINE_BREAK, 'gu'));
 	return split.at(-1) === '' ? split.slice(0, -1) : split;
 }
 
-function isTextFile(file: ChangedFile): boolean {
-	if (file.patch === undefined) return false;
+function hasTextPatch(file: ChangedFile): boolean {
+	if (file.patch === undefined) return file.status === 'renamed';
 	const patchLines = lines(file.patch);
 	const added = patchLines.filter((line) => line.startsWith('+'));
 	if (added.length === 1 && GITLINK.test(added[0] ?? '')) return false;
@@ -82,10 +100,9 @@ function isTextFile(file: ChangedFile): boolean {
 	return true;
 }
 
-function addedText(file: ChangedFile): string {
-	return lines(file.patch ?? '')
-		.filter((line) => line.startsWith('+'))
-		.map((line) => line.slice(1).trim())
+export function sentence(text: string): string {
+	return lines(text)
+		.map((line) => line.trim())
 		.join(' ')
 		.trim();
 }
@@ -97,7 +114,34 @@ export function requiredCategory(title: string, categories: CategoryMap): string
 	return categories.get(parsed.title.type);
 }
 
-export function checkFragments(input: FragmentInput): string[] {
+const within = (path: string, directory: string) => path.startsWith(`${directory}/`);
+
+function needsFragment(input: FragmentInput): boolean {
+	if (input.paths.length === 0) return true;
+	return input.files.some((file) =>
+		[file.filename, file.previousFilename].some(
+			(path) =>
+				path !== undefined &&
+				!within(path, input.directory) &&
+				input.paths.some((prefix) => within(path, prefix))
+		)
+	);
+}
+
+async function contentError(file: ChangedFile, read: ReadText): Promise<string | undefined> {
+	const notText = `${shown(file.filename)} must be a text file ending in a newline, as \`towncrier create\` writes it.`;
+	if (!hasTextPatch(file)) return notText;
+	const text = await read(file.filename);
+	if (text === undefined || !text.endsWith('\n')) return notText;
+	const length = Array.from(sentence(text)).length;
+	if (length === 0) return `${shown(file.filename)} is empty. Write one user-facing sentence.`;
+	if (length > MAX_FRAGMENT_CHARS) {
+		return `${shown(file.filename)} is ${length} characters long; the limit is ${MAX_FRAGMENT_CHARS}. Keep the sentence to what changes for a user and put the details in the PR description.`;
+	}
+	return undefined;
+}
+
+export async function checkFragments(input: FragmentInput): Promise<string[]> {
 	const { categories, directory, files, number } = input;
 	const names = [...new Set(categories.values())].sort();
 	const fragmentName = new RegExp(`^[1-9][0-9]*\\.(?:${names.join('|')})\\.md$`, 'u');
@@ -118,20 +162,10 @@ export function checkFragments(input: FragmentInput): string[] {
 			errors.push(
 				`${shown(file.filename)} is not a fragment name. Use ${prefix}<PR number>.<type>.md with a type of ${names.join(', ')}.`
 			);
-		} else if (!isTextFile(file)) {
-			errors.push(
-				`${shown(file.filename)} must be a text file ending in a newline, as \`towncrier create\` writes it.`
-			);
-		} else if (file.status === 'added') {
-			const length = Array.from(addedText(file)).length;
-			if (length === 0) {
-				errors.push(`${shown(file.filename)} is empty. Write one user-facing sentence.`);
-			} else if (length > MAX_FRAGMENT_CHARS) {
-				errors.push(
-					`${shown(file.filename)} is ${length} characters long; the limit is ${MAX_FRAGMENT_CHARS}. Keep the sentence to what changes for a user and put the details in the PR description.`
-				);
-			}
+			continue;
 		}
+		const error = await contentError(file, input.read);
+		if (error !== undefined) errors.push(error);
 	}
 
 	const ownFragments = surviving.filter(
@@ -143,6 +177,12 @@ export function checkFragments(input: FragmentInput): string[] {
 		);
 	}
 
+	if (!needsFragment(input)) return errors;
+	const parsed = parseTitle(input.title);
+	if (!parsed.valid) {
+		if (!input.exempt) errors.push(`${parsed.diagnostic} ${TITLE_SOURCE}`);
+		return errors;
+	}
 	const required = requiredCategory(input.title, categories);
 	if (required === undefined) return errors;
 	if (input.exempt && !surviving.some((file) => file.filename.startsWith(own))) return errors;
