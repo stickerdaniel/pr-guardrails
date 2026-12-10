@@ -1,0 +1,99 @@
+name: Release
+
+# A merge that adds a new top section to CHANGELOG.md releases that version:
+# the notes job checks the section with the built action, and the publish job
+# tags the merge commit and creates the GitHub Release.
+on:
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the newest version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^## ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?) \(.*\)$/\1/p' CHANGELOG.md | head -n 1)"
+          if [ -z "$version" ]; then
+            echo "CHANGELOG.md has no released section yet."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          status=0
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" > /dev/null 2> "$RUNNER_TEMP/tag.err" || status=$?
+          if [ "$status" -eq 0 ]; then
+            release=false
+            echo "v$version is already tagged."
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/tag.err"; then
+            release=true
+          else
+            cat "$RUNNER_TEMP/tag.err"
+            echo "::error::Reading the tag v$version failed."
+            exit 1
+          fi
+          {
+            echo "release=$release"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check the release notes with the built action
+        if: steps.version.outputs.release == 'true'
+        uses: $/
+        with:
+          check: release-notes
+          release-version: ${{ steps.version.outputs.version }}
+          notes-file: ${{ runner.temp }}/notes.md
+
+      - name: Hand the notes to the publish job
+        id: notes
+        if: steps.version.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          delimiter="notes-$(openssl rand -hex 16)"
+          {
+            echo "notes<<$delimiter"
+            cat "$RUNNER_TEMP/notes.md"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  # Holds the only write token and runs no repository code.
+  publish:
+    needs: notes
+    if: needs.notes.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the merge commit and create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.notes.outputs.version }}
+          NOTES: ${{ needs.notes.outputs.notes }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "Released v$VERSION from $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
