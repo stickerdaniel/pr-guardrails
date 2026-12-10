@@ -35,7 +35,7 @@ jobs:
   fragment:
     runs-on: ubuntu-latest
     steps:
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.0.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.2.0
         with:
           check: fragment
 ```
@@ -49,7 +49,7 @@ uvx --from towncrier==26.9.0 towncrier build --version <x.y.z> --yes
 Before the publish job, `check: release-notes` reads the checked-out changelog. It fails when a fragment is left, when the version has no single section, or when an entry exceeds 90 characters without its PR link. It writes the section to `notes-file` for the GitHub Release.
 
 ```yaml
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.0.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.2.0
         with:
           check: release-notes
           release-version: ${{ env.VERSION }}
@@ -63,6 +63,6 @@ Extend the Renovate preset with the release version in `description`. Renovate r
 ```json
 {
 	"extends": ["github>stickerdaniel/pr-guardrails#<commit-sha>"],
-	"description": "pr-guardrails v1.0.0"
+	"description": "pr-guardrails v1.2.0"
 }
 ```
