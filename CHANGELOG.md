@@ -1,5 +1,11 @@
 # Changelog
 
-Entries start with v1.0.0, the first release.
+Entries start with 1.2.0. The tags v1.0.0 and v1.1.0 have no entries here.
 
 <!-- towncrier release notes start -->
+
+## 1.2.0 (2026-12-11)
+
+### Features
+
+- Add check: release-notes and fragment-paths, and measure the final text of every fragment. ([#4](https://github.com/stickerdaniel/pr-guardrails/pull/4))
