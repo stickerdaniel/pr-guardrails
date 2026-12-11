@@ -5,15 +5,26 @@ import { checkFragments, isRelativePath, parseCategories, parseDirectory, parseP
 import {
 	type Annotation,
 	type Environment,
+	type Clock,
 	type Fetch,
 	GitHub,
 	GuardrailError,
+	SYSTEM_CLOCK,
 	errorCommand,
 	eventPullRequestNumber,
 	isRecord
 } from './github';
 import { planLabels } from './labels';
-import { parseVersion, releaseNotes } from './release-notes';
+import {
+	COMPOSE_BUDGET_MS,
+	INVALID_TEMPLATE,
+	NEEDS_RELEASE_TAG,
+	composeRelease,
+	fixHeading,
+	installBlock,
+	parseVersion,
+	releaseNotes
+} from './release-notes';
 import { checkRegressionGuard } from './regression';
 import { hasComparison, mediaDiagnostic, parseRenderedPolicy, renderedFiles } from './rendered-media';
 import { HINT, isRenovate, titleDiagnostic } from './title';
@@ -43,6 +54,9 @@ export const INPUT_NAMES = [
 	'release-version',
 	'changelog',
 	'notes-file',
+	'release-tag',
+	'previous-tag',
+	'install-template',
 	'expected-jobs',
 	'job-results',
 	'workflow-exceptions'
@@ -61,12 +75,14 @@ export const MISSING_WORKSPACE = 'The release-notes check needs GITHUB_WORKSPACE
 export const INVALID_CHANGELOG = 'changelog must be a repository-relative file such as CHANGELOG.md.';
 export const MISSING_NOTES_FILE = 'The release-notes check needs notes-file.';
 export const MISSING_CHANGELOG = 'The release-notes check could not read the changelog.';
+export const MISSING_TEMPLATE = 'The release-notes check could not read install-template.';
 export const MISSING_ACTIONLINT = 'The workflow-lint check could not find actionlint.';
 export const UNEXPECTED_FAILURE = 'PR Guardrails failed unexpectedly.';
 
 export interface Runtime {
 	env: Environment;
 	fetch: Fetch;
+	clock: Clock;
 	print: (line: string) => void;
 }
 
@@ -107,6 +123,9 @@ function parseInputs(env: Environment): Inputs {
 		'release-version': read('release-version'),
 		changelog: read('changelog'),
 		'notes-file': read('notes-file'),
+		'release-tag': read('release-tag'),
+		'previous-tag': read('previous-tag'),
+		'install-template': read('install-template'),
 		'expected-jobs': read('expected-jobs'),
 		'job-results': read('job-results'),
 		'workflow-exceptions': read('workflow-exceptions')
@@ -214,13 +233,26 @@ async function fragment(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
 	return errors(messages, messages.length === 0 ? ['Changelog fragments passed.'] : []);
 }
 
-function release(inputs: Inputs, runtime: Runtime): Outcome {
+function readOptional(file: string): string | undefined {
+	try {
+		return readFileSync(file, 'utf8');
+	} catch {
+		return undefined;
+	}
+}
+
+async function release(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
 	const version = parseVersion(inputs['release-version']);
 	const directory = parseDirectory(inputs['fragment-directory']);
 	const changelogPath = inputs.changelog.trim();
 	if (!isRelativePath(changelogPath)) throw new GuardrailError(INVALID_CHANGELOG);
 	const notesFile = inputs['notes-file'].trim();
 	if (notesFile === '') throw new GuardrailError(MISSING_NOTES_FILE);
+	const releaseTag = inputs['release-tag'].trim();
+	const previousTag = inputs['previous-tag'].trim();
+	const templatePath = inputs['install-template'].trim();
+	if (releaseTag === '' && (previousTag !== '' || templatePath !== '')) throw new GuardrailError(NEEDS_RELEASE_TAG);
+	if (templatePath !== '' && !isRelativePath(templatePath)) throw new GuardrailError(INVALID_TEMPLATE);
 	const workspace = runtime.env.GITHUB_WORKSPACE ?? '';
 	if (workspace === '') throw new GuardrailError(MISSING_WORKSPACE);
 	let changelog: string;
@@ -238,8 +270,27 @@ function release(inputs: Inputs, runtime: Runtime): Outcome {
 	const pending = entries.filter((name) => name !== 'README.md' && !name.startsWith('.')).sort();
 	const result = releaseNotes({ version, changelog, changelogPath, directory, pending });
 	if (!result.valid) return errors(result.errors);
-	writeFileSync(path.resolve(workspace, notesFile), result.notes);
-	return errors([], [`The ${version} release notes passed and are in ${notesFile}.`]);
+	const passed = `The ${version} release notes passed and are in ${notesFile}.`;
+	if (releaseTag === '') {
+		writeFileSync(path.resolve(workspace, notesFile), result.notes);
+		return errors([], [passed]);
+	}
+	const template = templatePath === '' ? undefined : readOptional(path.join(workspace, templatePath));
+	if (templatePath !== '' && template === undefined) throw new GuardrailError(MISSING_TEMPLATE);
+	const fix = fixHeading((file) => readOptional(path.join(workspace, file)), directory, changelogPath);
+	const github = new GitHub(runtime.env, runtime.fetch, { clock: runtime.clock, budgetMs: COMPOSE_BUDGET_MS });
+	const composed = await composeRelease(github, {
+		section: result.notes,
+		version,
+		releaseTag,
+		previousTag,
+		sha: runtime.env.GITHUB_SHA,
+		install: template === undefined ? undefined : installBlock(template, version),
+		fix
+	});
+	github.requireTimeLeft();
+	writeFileSync(path.resolve(workspace, notesFile), composed.body);
+	return errors([], [...composed.notes, passed]);
 }
 
 function verdict(inputs: Inputs): Outcome {
@@ -292,6 +343,6 @@ export async function runGuardrails(runtime: Runtime): Promise<number> {
 
 if (import.meta.main) {
 	process.exit(
-		await runGuardrails({ env: process.env, fetch, print: (line) => console.log(line) })
+		await runGuardrails({ env: process.env, fetch, clock: SYSTEM_CLOCK, print: (line) => console.log(line) })
 	);
 }

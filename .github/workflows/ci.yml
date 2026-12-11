@@ -81,3 +81,50 @@ jobs:
         uses: $/
         with:
           check: workflow-lint
+
+  release-notes-token:
+    name: release-notes with the job token
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out v1.2.0 as the fixture workspace
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v1.2.0
+          path: fixture
+          persist-credentials: false
+
+      - name: Compose the v1.2.0 notes with the built action
+        uses: $/
+        with:
+          check: release-notes
+          release-version: 1.2.0
+          release-tag: v1.2.0
+          previous-tag: auto
+          changelog: fixture/CHANGELOG.md
+          fragment-directory: fixture/changelog.d
+          notes-file: ${{ runner.temp }}/composed.md
+
+      - name: Require the credit and the v1.1.0 compare link
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP/composed.md"
+          grep -qF '[#4](https://github.com/stickerdaniel/pr-guardrails/pull/4) by @stickerdaniel' "$RUNNER_TEMP/composed.md"
+          [ "$(tail -n 1 "$RUNNER_TEMP/composed.md")" = '**Full Changelog**: https://github.com/stickerdaniel/pr-guardrails/compare/v1.1.0...v1.2.0' ]
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Compose at the v1.2.0 commit and search with the job token
+        env:
+          GUARDRAILS_TOKEN: ${{ github.token }}
+        run: bun test/token-gate.ts fixture

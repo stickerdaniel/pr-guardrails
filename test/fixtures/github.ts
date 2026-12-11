@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
-import type { Fetch } from '../../src/github';
+import type { Clock, Fetch } from '../../src/github';
 import type { Runtime } from '../../src/main';
 
 export const REPOSITORY = 'stickerdaniel/linkedin-mcp-server';
@@ -266,10 +266,23 @@ export interface ActionRun {
 
 export type Runner = (runtime: Runtime) => Promise<number>;
 
+export function virtualClock(start = 0): Clock & { elapsed: () => number } {
+	let now = start;
+	return {
+		now: () => now,
+		sleep: async (ms) => {
+			now += ms;
+		},
+		elapsed: () => now - start
+	};
+}
+
 export interface RunOptions {
 	inputs: Record<string, string>;
 	fake?: FakeGitHub;
-	env?: Record<string, string>;
+	fetch?: Fetch;
+	clock?: Clock;
+	env?: Record<string, string | undefined>;
 	eventPath?: string;
 	runner?: Runner;
 }
@@ -289,7 +302,8 @@ export async function runAction(options: RunOptions): Promise<ActionRun> {
 			GUARDRAILS_INPUTS: JSON.stringify({ ...actionDefaults(), ...options.inputs }),
 			...options.env
 		},
-		fetch: fake.fetch,
+		fetch: options.fetch ?? fake.fetch,
+		clock: options.clock ?? virtualClock(),
 		print: (line) => lines.push(line)
 	});
 	return {

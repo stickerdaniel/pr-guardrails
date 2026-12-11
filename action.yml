@@ -49,6 +49,18 @@ inputs:
     description: File the release-notes check writes the section to, relative to the workspace or absolute.
     required: false
     default: ""
+  release-tag:
+    description: Tag of this release, such as v1.2.3. Non-empty makes notes-file the composed GitHub release body and needs contents read.
+    required: false
+    default: ""
+  previous-tag:
+    description: auto, an existing tag, or empty for no compare link. auto picks the highest lower tag of the release-tag family that is an ancestor of GITHUB_SHA.
+    required: false
+    default: ""
+  install-template:
+    description: Repository-relative file with a "## Install or update" heading, added after the changelog section. $VERSION and ${VERSION} become the release version.
+    required: false
+    default: ""
   expected-jobs:
     description: JSON array of the job IDs in needs that must succeed.
     required: false
@@ -87,6 +99,6 @@ runs:
       working-directory: ${{ github.action_path }}
       env:
         GUARDRAILS_INPUTS: ${{ toJSON(inputs) }}
-        GUARDRAILS_TOKEN: ${{ contains(fromJSON('["metadata","labels","rendered-media","fragment"]'), inputs.check) && github.token || '' }}
+        GUARDRAILS_TOKEN: ${{ (contains(fromJSON('["metadata","labels","rendered-media","fragment"]'), inputs.check) || (inputs.check == 'release-notes' && inputs.release-tag != '')) && github.token || '' }}
         GUARDRAILS_ACTIONLINT: ${{ inputs.check == 'workflow-lint' && format('{0}/actionlint/actionlint', runner.temp) || '' }}
       run: bun --no-env-file --no-install "$GITHUB_ACTION_PATH/dist/guardrails.mjs"
