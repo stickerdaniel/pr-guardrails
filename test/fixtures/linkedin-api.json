@@ -1,0 +1,42 @@
+{
+	"authors": {
+		"1427": "shbernal",
+		"1507": "arthur-c",
+		"1511": "kun654",
+		"1521": "shbernal",
+		"1523": "donejeh",
+		"1524": "donejeh",
+		"1525": "donejeh",
+		"1526": "donejeh",
+		"1530": "ConnorMoss02",
+		"1534": "stickerdaniel",
+		"1537": "stickerdaniel",
+		"1544": "stickerdaniel",
+		"1545": "stickerdaniel",
+		"1546": "stickerdaniel",
+		"1547": "stickerdaniel",
+		"1552": "stickerdaniel",
+		"1562": "CodeSmithCeo",
+		"1569": "CodeSmithCeo",
+		"1570": "stickerdaniel",
+		"1576": "ConnorMoss02",
+		"1577": "shbernal",
+		"1579": "shbernal",
+		"1580": "shbernal",
+		"1583": "jagajaga",
+		"1585": "stickerdaniel",
+		"1586": "stickerdaniel",
+		"1587": "stickerdaniel",
+		"599": "shixi-li"
+	},
+	"merged": {
+		"shbernal": [1580, 1579, 1577, 1522, 1521, 1427, 1421, 1363, 1362, 1354, 1343, 1342, 1326, 1323, 1265, 1264, 1261, 1250, 1249, 1101, 1088, 1058, 1035, 1034, 1033, 976, 975, 974, 973, 959],
+		"ConnorMoss02": [1576, 1530, 1506, 1504, 1500, 1498, 1493, 1491, 1437, 1431, 1429, 1266, 1188, 1104, 892, 855, 832, 831, 183, 168, 157],
+		"kun654": [1511, 1461, 1447],
+		"jagajaga": [1583],
+		"arthur-c": [1507],
+		"donejeh": [1526, 1525, 1524, 1523],
+		"shixi-li": [599],
+		"CodeSmithCeo": [1569, 1562]
+	}
+}

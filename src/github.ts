@@ -17,6 +17,8 @@ export const INCOMPLETE_FILES =
 	'The changed files returned for this pull request do not match its changed_files count. Rerun the check.';
 export const MOVED_DURING_CHECK =
 	'The pull request head or base changed during the check. Rerun the check.';
+export const OUT_OF_TIME = 'The GitHub lookups ran past their time budget. Rerun the job.';
+export const INVALID_LOGIN = 'A pull request author is not a valid GitHub login.';
 
 const API_URL = 'https://api.github.com';
 const PAGE_SIZE = 100;
@@ -26,6 +28,11 @@ const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_TITLE_LENGTH = 1_024;
 const MAX_BODY_LENGTH = 1_000_000;
 const FETCH_TIMEOUT_MS = 15_000;
+const SEARCH_SPACING_MS = 2_000;
+const MAX_TAG_PAGES = 10;
+const COMPARE_STATUSES = ['ahead', 'behind', 'identical', 'diverged'] as const;
+const NEXT_PAGE = /<([^>]+)>;\s*rel="next"/u;
+export const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/u;
 const PULL_REQUEST_EVENTS = new Set(['pull_request', 'pull_request_target']);
 const FILE_STATUSES = new Set([
 	'added',
@@ -41,6 +48,25 @@ const SHOWABLE = /^[A-Za-z0-9._/+-]{1,200}$/u;
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
+export type CompareStatus = (typeof COMPARE_STATUSES)[number];
+
+export interface Clock {
+	now: () => number;
+	sleep: (ms: number) => Promise<void>;
+}
+
+export const SYSTEM_CLOCK: Clock = { now: () => Date.now(), sleep: (ms) => Bun.sleep(ms) };
+
+export interface GitHubOptions {
+	clock: Clock;
+	budgetMs: number;
+}
+
+export interface MergedPulls {
+	incomplete: boolean;
+	total: number;
+	numbers: number[];
+}
 
 export interface Author {
 	login: string;
@@ -104,6 +130,39 @@ export function errorCommand(annotation: Annotation): string {
 
 function fail(message: string): never {
 	throw new GuardrailError(message);
+}
+
+class RequestFailure extends GuardrailError {
+	readonly status: number | undefined;
+	readonly endpoint: string;
+
+	constructor(endpoint: string, status: number | undefined) {
+		super(REQUEST_FAILED);
+		this.endpoint = endpoint;
+		this.status = status;
+	}
+
+	get detail(): string {
+		const outcome = this.status === undefined ? 'got no usable response' : `returned HTTP ${this.status}`;
+		return `GitHub API ${this.endpoint} ${outcome}.`;
+	}
+}
+
+interface Reply {
+	text: string;
+	headers: Headers;
+}
+
+function described(error: unknown): unknown {
+	return error instanceof RequestFailure ? new GuardrailError(error.detail) : error;
+}
+
+function parsed(reply: Reply, path: string): unknown {
+	try {
+		return JSON.parse(reply.text);
+	} catch {
+		fail(`GitHub API GET ${path.split('?')[0]} returned invalid JSON.`);
+	}
 }
 
 function repositoryName(env: Environment): string {
@@ -219,13 +278,24 @@ export class GitHub {
 	readonly repository: string;
 	readonly #token: string;
 	readonly #fetch: Fetch;
+	readonly #clock: Clock;
+	readonly #deadline: number;
+	#lastSearch: number | undefined;
 
-	constructor(env: Environment, fetcher: Fetch) {
+	constructor(env: Environment, fetcher: Fetch, options: GitHubOptions = { clock: SYSTEM_CLOCK, budgetMs: Infinity }) {
 		this.repository = repositoryName(env);
 		const token = env.GUARDRAILS_TOKEN ?? '';
 		if (token === '') fail(MISSING_TOKEN);
 		this.#token = token;
 		this.#fetch = fetcher;
+		this.#clock = options.clock;
+		this.#deadline = options.clock.now() + options.budgetMs;
+	}
+
+	#remaining(): number {
+		const remaining = this.#deadline - this.#clock.now();
+		if (remaining <= 0) fail(OUT_OF_TIME);
+		return remaining;
 	}
 
 	async #request(
@@ -234,6 +304,17 @@ export class GitHub {
 		accept: 'json' | 'html',
 		body?: unknown
 	): Promise<string> {
+		return (await this.#send(method, path, accept, body)).text;
+	}
+
+	async #send(
+		method: 'GET' | 'POST' | 'DELETE',
+		path: string,
+		accept: 'json' | 'html',
+		body?: unknown
+	): Promise<Reply> {
+		const endpoint = `${method} ${path.split('?')[0]}`;
+		const timeout = Math.min(FETCH_TIMEOUT_MS, this.#remaining());
 		let response: Response;
 		try {
 			response = await this.#fetch(`${API_URL}${path}`, {
@@ -247,21 +328,33 @@ export class GitHub {
 				},
 				body: body === undefined ? null : JSON.stringify(body),
 				redirect: 'error',
-				signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+				signal: AbortSignal.timeout(timeout)
 			});
 		} catch {
-			fail(REQUEST_FAILED);
+			throw new RequestFailure(endpoint, undefined);
 		}
 		const type = response.headers.get('content-type') ?? '';
 		const expected = accept === 'json' ? /^application\/json(?:\s*;|$)/iu : /^text\/html(?:\s*;|$)/iu;
 		if (response.status !== 200 || response.redirected || !expected.test(type)) {
-			fail(REQUEST_FAILED);
+			throw new RequestFailure(endpoint, response.status);
 		}
 		try {
-			return await boundedText(response);
+			return { text: await boundedText(response), headers: response.headers };
 		} catch {
-			fail(REQUEST_FAILED);
+			throw new RequestFailure(endpoint, undefined);
 		}
+	}
+
+	async #lookup(path: string): Promise<{ value: unknown; next: string | undefined }> {
+		let reply: Reply;
+		try {
+			reply = await this.#send('GET', path, 'json');
+		} catch (error) {
+			throw described(error);
+		}
+		const link = NEXT_PAGE.exec(reply.headers.get('link') ?? '')?.[1];
+		const next = link?.startsWith(`${API_URL}/`) ? link.slice(API_URL.length) : undefined;
+		return { value: parsed(reply, path), next };
 	}
 
 	async #json(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<unknown> {
@@ -376,6 +469,75 @@ export class GitHub {
 			'DELETE',
 			`/repos/${this.repository}/issues/${number}/labels/${encodeURIComponent(name)}`
 		);
+	}
+
+	async pullAuthor(number: number): Promise<string> {
+		const { value } = await this.#lookup(`/repos/${this.repository}/pulls/${number}`);
+		if (!isRecord(value) || value.number !== number) fail(`GitHub API returned another pull request for #${number}.`);
+		const login = isRecord(value.user) ? value.user.login : undefined;
+		if (typeof login !== 'string' || !LOGIN.test(login)) fail(INVALID_LOGIN);
+		return login;
+	}
+
+	async mergedPullNumbers(login: string): Promise<MergedPulls> {
+		if (!LOGIN.test(login)) fail(INVALID_LOGIN);
+		if (this.#lastSearch !== undefined) {
+			const wait = this.#lastSearch + SEARCH_SPACING_MS - this.#clock.now();
+			if (wait >= this.#remaining()) fail(OUT_OF_TIME);
+			if (wait > 0) await this.#clock.sleep(wait);
+		}
+		this.#lastSearch = this.#clock.now();
+		const query = encodeURIComponent(`repo:${this.repository} is:pr is:merged author:${login}`);
+		const { value } = await this.#lookup(`/search/issues?q=${query}&per_page=${PAGE_SIZE}`);
+		const items = isRecord(value) && Array.isArray(value.items) ? value.items : undefined;
+		const numbers = items?.map((item) => (isRecord(item) && isCount(item.number) ? item.number : undefined));
+		if (
+			!isRecord(value) ||
+			typeof value.incomplete_results !== 'boolean' ||
+			!isCount(value.total_count) ||
+			numbers === undefined ||
+			!numbers.every((number) => number !== undefined)
+		) {
+			fail('GitHub API GET /search/issues returned an unexpected shape.');
+		}
+		return { incomplete: value.incomplete_results, total: value.total_count, numbers };
+	}
+
+	async tagExists(tag: string): Promise<boolean> {
+		const path = `/repos/${this.repository}/git/ref/tags/${encodeURIComponent(tag)}`;
+		let reply: Reply;
+		try {
+			reply = await this.#send('GET', path, 'json');
+		} catch (error) {
+			if (error instanceof RequestFailure && error.status === 404) return false;
+			throw described(error);
+		}
+		const value = parsed(reply, path);
+		return isRecord(value) && value.ref === `refs/tags/${tag}`;
+	}
+
+	async matchingTags(prefix: string): Promise<string[]> {
+		const tags: string[] = [];
+		let path: string | undefined = `/repos/${this.repository}/git/matching-refs/tags/${encodeURIComponent(prefix)}`;
+		for (let page = 0; path !== undefined; page++) {
+			if (page === MAX_TAG_PAGES) fail(`More than ${MAX_TAG_PAGES} pages of tags start with ${prefix}.`);
+			const { value, next }: { value: unknown; next: string | undefined } = await this.#lookup(path);
+			const refs = Array.isArray(value) ? value.map((entry) => (isRecord(entry) ? entry.ref : undefined)) : undefined;
+			if (refs === undefined || !refs.every((ref): ref is string => typeof ref === 'string' && ref.startsWith('refs/tags/'))) {
+				fail('GitHub API GET matching-refs returned an unexpected shape.');
+			}
+			tags.push(...refs.map((ref) => ref.slice('refs/tags/'.length)).filter((tag) => tag.startsWith(prefix)));
+			path = next;
+		}
+		return tags;
+	}
+
+	async compareStatus(tag: string, head: string): Promise<CompareStatus> {
+		const base = encodeURIComponent(`refs/tags/${tag}`);
+		const { value } = await this.#lookup(`/repos/${this.repository}/compare/${base}...${head}?per_page=1`);
+		const status = COMPARE_STATUSES.find((candidate) => isRecord(value) && value.status === candidate);
+		if (status === undefined) fail('GitHub API GET compare returned an unexpected status.');
+		return status;
 	}
 
 	async renderMarkdown(text: string): Promise<string> {

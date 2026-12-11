@@ -46,13 +46,24 @@ The version bump folds the fragments with [towncrier](towncrier.toml), using the
 uvx --from towncrier==26.9.0 towncrier build --version <x.y.z> --yes
 ```
 
-Before the publish job, `check: release-notes` reads the checked-out changelog. It fails when a fragment is left, when the version has no single section, or when an entry exceeds 90 characters without its PR link. It writes the section to `notes-file` for the GitHub Release.
+## Release notes
+
+Before the publish job, `check: release-notes` reads the checked-out changelog. It fails when a fragment is left, when the version has no single section, or when an entry exceeds 90 characters without its PR link. Without `release-tag`, it writes the section to `notes-file` and makes no network request.
+
+With `release-tag`, `notes-file` gets the GitHub Release body. Each category becomes a `##` heading. The fix category folds into `<details>` when another category sits beside it. Each PR link names its human author, and first-time contributors get one line at the end. The fix category is the towncrier type with `directory = "fix"` in the `towncrier.toml` or `pyproject.toml` next to `fragment-directory`. This mode reads pull requests, tags and search results with the job token, so the job needs `contents: read`.
+
+- `release-tag` is the tag of this release, such as `v1.2.3` or `pkg@1.2.3`. It may not exist yet.
+- `previous-tag: auto` links the highest lower tag with the same prefix that is an ancestor of the release commit. An exact tag links that tag. An empty value leaves the compare link out.
+- `install-template` is a file with a `## Install or update` heading, added after the changelog section. `$VERSION` and `${VERSION}` become the version, and `$$` becomes `$`.
 
 ```yaml
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.0.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
         with:
           check: release-notes
           release-version: ${{ env.VERSION }}
+          release-tag: v${{ env.VERSION }}
+          previous-tag: auto
+          install-template: .github/RELEASE_NOTES_TEMPLATE.md
           notes-file: ${{ runner.temp }}/notes.md
 ```
 
