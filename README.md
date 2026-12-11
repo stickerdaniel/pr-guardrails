@@ -42,6 +42,9 @@ Run `labels` in its own job with `pull-requests: write`. The [action file](actio
 
 A `feat`, `fix` or breaking PR adds `changelog.d/<PR number>.<type>.md` with one sentence of at most 90 characters.
 
+<details>
+<summary><strong>Workflow</strong></summary>
+
 ```yaml
 on:
   pull_request:
@@ -58,6 +61,8 @@ jobs:
           check: fragment
 ```
 
+</details>
+
 In a monorepo, run one job per package with `fragment-paths: packages/<name>` and `fragment-directory: packages/<name>/changelog.d`.
 
 Fold the fragments into the changelog when you bump the version:
@@ -70,7 +75,10 @@ Copy [`towncrier.toml`](towncrier.toml) for the heading `## {version} ({project_
 
 ## Release notes
 
-Add this step to the release workflow before the publish job. It writes the GitHub Release body to `notes-file`, in the format of the [LinkedIn MCP server releases](https://github.com/stickerdaniel/linkedin-mcp-server/releases): categories as headings, folded fixes, author credits, new contributors and a compare link.
+Add the step to the release workflow before the publish job. It writes the GitHub Release body to `notes-file`, in the format of the [LinkedIn MCP server releases](https://github.com/stickerdaniel/linkedin-mcp-server/releases): categories as headings, folded fixes, author credits, new contributors and a compare link.
+
+<details>
+<summary><strong>Step</strong></summary>
 
 ```yaml
       - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
@@ -81,6 +89,8 @@ Add this step to the release workflow before the publish job. It writes the GitH
           previous-tag: auto
           notes-file: ${{ runner.temp }}/notes.md
 ```
+
+</details>
 
 The job needs `contents: read`.
 
@@ -99,7 +109,10 @@ The job needs `contents: read`.
 
 ## Renovate
 
-Extend the preset and keep the release version in `description`, so Renovate moves every pin together:
+Extend the preset and keep the release version in `description`, so Renovate moves every pin together.
+
+<details>
+<summary><strong>renovate.json</strong></summary>
 
 ```json
 {
@@ -107,6 +120,8 @@ Extend the preset and keep the release version in `description`, so Renovate mov
 	"description": "pr-guardrails v1.3.0"
 }
 ```
+
+</details>
 
 ## License
 
