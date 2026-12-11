@@ -1,9 +1,27 @@
 # PR Guardrails
 
-PR Guardrails checks pull requests in GitHub Actions. Pin the action to a release commit.
+Pull request checks for GitHub Actions: titles, changelog fragments and release notes.
+
+[![release](https://img.shields.io/github/v/release/stickerdaniel/pr-guardrails?sort=semver)](https://github.com/stickerdaniel/pr-guardrails/releases/latest)
+[![ci](https://github.com/stickerdaniel/pr-guardrails/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/stickerdaniel/pr-guardrails/actions/workflows/ci.yml?query=branch%3Amain)
+[![license Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+One action, one `check` input per job. Pin it to a release commit.
+
+| `check` | Fails when |
+| --- | --- |
+| `metadata` | The title is not a conventional commit, the title or body is not English, or a `fix` body lacks a `Regression guard:` line |
+| `labels` | Never; it sets the label that matches the title type |
+| `rendered-media` | A change to a rendered file has no before and after images in the body |
+| `fragment` | A `feat`, `fix` or breaking PR has no changelog fragment, or one over 90 characters |
+| `release-notes` | The changelog has no clean section for the release |
+| `verdict` | A required job did not succeed |
+| `workflow-lint` | A workflow fails actionlint, or a privileged job can run pull request code or text |
+
+## Pull request checks
 
 ```yaml
-name: PR Metadata
+name: PR checks
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize]
@@ -13,16 +31,16 @@ jobs:
   metadata:
     runs-on: ubuntu-latest
     steps:
-      - uses: stickerdaniel/pr-guardrails@<commit-sha>
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
         with:
           check: metadata
 ```
 
-`check` selects the check. `metadata-checks` defaults to `title,english,regression`. Set `rendered-paths` for media. `fragment-directory` defaults to `changelog.d`. The verdict takes `expected-jobs` and `job-results`. The [action file](action.yml) defines the optional inputs. Run labels in a separate job with `pull-requests: write`. Each `workflow-exceptions` entry covers one job, in a called workflow too.
+Run `labels` in its own job with `pull-requests: write`. The [action file](action.yml) lists every input.
 
 ## Changelog fragments
 
-A `feat`, `fix` or breaking pull request adds `changelog.d/<PR number>.<type>.md` with one sentence of at most 90 characters. `check: fragment` reads the type from the title, so an invalid title fails it. It measures every added, modified or renamed fragment at the pull request head. In a monorepo, set `fragment-paths` to the package directory and `fragment-directory` to its `changelog.d`, one job per package.
+A `feat`, `fix` or breaking PR adds `changelog.d/<PR number>.<type>.md` with one sentence of at most 90 characters.
 
 ```yaml
 on:
@@ -35,26 +53,24 @@ jobs:
   fragment:
     runs-on: ubuntu-latest
     steps:
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.0.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
         with:
           check: fragment
 ```
 
-The version bump folds the fragments with [towncrier](towncrier.toml), using the heading `## {version} ({project_date})`:
+In a monorepo, run one job per package with `fragment-paths: packages/<name>` and `fragment-directory: packages/<name>/changelog.d`.
+
+Fold the fragments into the changelog when you bump the version:
 
 ```sh
 uvx --from towncrier==26.9.0 towncrier build --version <x.y.z> --yes
 ```
 
+Copy [`towncrier.toml`](towncrier.toml) for the heading `## {version} ({project_date})`.
+
 ## Release notes
 
-Before the publish job, `check: release-notes` reads the checked-out changelog. It fails when a fragment is left, when the version has no single section, or when an entry exceeds 90 characters without its PR link. Without `release-tag`, it writes the section to `notes-file` and makes no network request.
-
-With `release-tag`, `notes-file` gets the GitHub Release body. Each category becomes a `##` heading. The fix category folds into `<details>` when another category sits beside it. Each PR link names its human author, and first-time contributors get one line at the end. The fix category is the towncrier type with `directory = "fix"` in the `towncrier.toml` or `pyproject.toml` next to `fragment-directory`. This mode reads pull requests, tags and search results with the job token, so the job needs `contents: read`.
-
-- `release-tag` is the tag of this release, such as `v1.2.3` or `pkg@1.2.3`. It may not exist yet.
-- `previous-tag: auto` links the highest lower version with the same prefix that is an ancestor of the release commit; a stable release skips prerelease tags. An exact tag links that tag. An empty value leaves the compare link out.
-- `install-template` is a file with a `## Install or update` heading, added after the changelog section. `$VERSION` and `${VERSION}` become the version, and `$$` becomes `$`.
+Add this step to the release workflow before the publish job. It writes the GitHub Release body to `notes-file`, in the format of the [LinkedIn MCP server releases](https://github.com/stickerdaniel/linkedin-mcp-server/releases): categories as headings, folded fixes, author credits, new contributors and a compare link.
 
 ```yaml
       - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
@@ -63,17 +79,35 @@ With `release-tag`, `notes-file` gets the GitHub Release body. Each category bec
           release-version: ${{ env.VERSION }}
           release-tag: v${{ env.VERSION }}
           previous-tag: auto
-          install-template: .github/RELEASE_NOTES_TEMPLATE.md
           notes-file: ${{ runner.temp }}/notes.md
 ```
 
+The job needs `contents: read`.
+
+<details>
+<summary><strong>Inputs</strong></summary>
+
+| Input | Effect |
+| --- | --- |
+| `release-version` | The version whose changelog section becomes the notes. |
+| `release-tag` | The tag of this release, such as `v1.2.3` or `pkg@1.2.3`. Leave it empty to get the plain section with no network request. |
+| `previous-tag` | `auto` links the previous release of the same tag prefix; a stable release skips prereleases. An exact tag links that tag. Empty leaves the link out. |
+| `install-template` | A file with a `## Install or update` heading, added after the changes. `$VERSION` and `${VERSION}` become the version. |
+| `changelog` | The changelog file, `CHANGELOG.md` by default. |
+
+</details>
+
 ## Renovate
 
-Extend the Renovate preset with the release version in `description`. Renovate reads the version there and moves both pins.
+Extend the preset and keep the release version in `description`, so Renovate moves every pin together:
 
 ```json
 {
 	"extends": ["github>stickerdaniel/pr-guardrails#<commit-sha>"],
-	"description": "pr-guardrails v1.0.0"
+	"description": "pr-guardrails v1.3.0"
 }
 ```
+
+## License
+
+[Apache-2.0](LICENSE)
