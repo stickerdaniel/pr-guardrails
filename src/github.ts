@@ -298,6 +298,10 @@ export class GitHub {
 		return remaining;
 	}
 
+	requireTimeLeft(): void {
+		this.#remaining();
+	}
+
 	async #request(
 		method: 'GET' | 'POST' | 'DELETE',
 		path: string,

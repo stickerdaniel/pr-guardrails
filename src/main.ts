@@ -288,6 +288,7 @@ async function release(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
 		install: template === undefined ? undefined : installBlock(template, version),
 		fix
 	});
+	github.requireTimeLeft();
 	writeFileSync(path.resolve(workspace, notesFile), composed.body);
 	return errors([], [...composed.notes, passed]);
 }

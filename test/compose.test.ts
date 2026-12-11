@@ -142,6 +142,21 @@ describe('linkedin v4.32.0 golden', () => {
 		expect(result.body).toBeUndefined();
 		expect(api.paths).toHaveLength(3);
 	});
+
+	it('fails before writing when the last lookup ends past the budget (stub)', async () => {
+		const counted = linkedinApi();
+		await golden(counted);
+		const api = linkedinApi();
+		const clock = virtualClock();
+		const lateLast: Fetch = async (input, init) => {
+			const response = await api.fetch(input, init);
+			if (api.paths.length === counted.paths.length) await clock.sleep(180_001);
+			return response;
+		};
+		const result = await golden(api, { clock, fetch: lateLast });
+		expect(result.errors).toEqual([OUT_OF_TIME]);
+		expect(result.body).toBeUndefined();
+	});
 });
 
 describe('raw mode', () => {
