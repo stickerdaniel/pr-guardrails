@@ -101,6 +101,7 @@ jobs:
           persist-credentials: false
 
       - name: Compose the v1.2.0 notes with the built action
+        id: compose
         uses: $/
         with:
           check: release-notes
@@ -110,6 +111,22 @@ jobs:
           changelog: fixture/CHANGELOG.md
           fragment-directory: fixture/changelog.d
           notes-file: ${{ runner.temp }}/composed.md
+          notes-artifact: ci-release-notes
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.compose.outputs.notes-artifact-id }}
+          path: ${{ runner.temp }}/witness
+
+      - name: Require the witness to hold the composed notes
+        env:
+          NOTES_SHA256: ${{ steps.compose.outputs.notes-sha256 }}
+        run: |
+          set -euo pipefail
+          ls -A "$RUNNER_TEMP/witness"
+          [ "$(ls -A "$RUNNER_TEMP/witness")" = notes.md ]
+          [ "$(sha256sum "$RUNNER_TEMP/witness/notes.md" | cut -d' ' -f1)" = "$NOTES_SHA256" ]
+          cmp "$RUNNER_TEMP/witness/notes.md" "$RUNNER_TEMP/composed.md"
 
       - name: Require the credit and the v1.1.0 compare link
         run: |

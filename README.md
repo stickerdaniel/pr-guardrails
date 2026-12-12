@@ -31,7 +31,7 @@ jobs:
   metadata:
     runs-on: ubuntu-latest
     steps:
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.4.0
         with:
           check: metadata
 ```
@@ -56,7 +56,7 @@ jobs:
   fragment:
     runs-on: ubuntu-latest
     steps:
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.4.0
         with:
           check: fragment
 ```
@@ -81,7 +81,7 @@ Add the step to the release workflow before the publish job. It writes the GitHu
 <summary><strong>Step</strong></summary>
 
 ```yaml
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.3.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.4.0
         with:
           check: release-notes
           release-version: ${{ env.VERSION }}
@@ -104,12 +104,52 @@ The job needs `contents: read`.
 | `previous-tag` | `auto` links the previous release of the same tag prefix; a stable release skips prereleases. An exact tag links that tag. Empty leaves the link out. |
 | `install-template` | A file with a `## Install or update` heading, added after the changes. `$VERSION` and `${VERSION}` become the version. |
 | `changelog` | The changelog file, `CHANGELOG.md` by default. |
+| `notes-artifact` | An artifact name. The step uploads the notes as `notes.md` for 90 days and sets the `notes-artifact-id` and `notes-sha256` outputs for the release job. Needs `release-tag`. |
 
 </details>
 
+## GitHub releases
+
+`github-release.yml` tags the published commit and creates the GitHub Release from the notes artifact of the same run. The registry publish job stays in your workflow: PyPI does not accept a reusable workflow as a trusted publisher, and npm checks the calling workflow's name.
+
+<details>
+<summary><strong>Job</strong></summary>
+
+```yaml
+  github-release:
+    needs: [pack, publish]
+    permissions:
+      contents: write
+    uses: stickerdaniel/pr-guardrails/.github/workflows/github-release.yml@<commit-sha> # v1.4.0
+    with:
+      tag: v${{ needs.pack.outputs.version }}
+      commit: ${{ github.sha }}
+      mode: create
+      notes-artifact-id: ${{ needs.pack.outputs.notes-artifact-id }}
+      notes-sha256: ${{ needs.pack.outputs.notes-sha256 }}
+```
+
+</details>
+
+<details>
+<summary><strong>Inputs</strong></summary>
+
+| Input | Effect |
+| --- | --- |
+| `tag` | The tag of the release, such as `v1.2.3` or `pkg@1.2.3`. |
+| `commit` | The full SHA the tag must name, usually `github.sha` of the run that published. |
+| `mode` | `create` makes the tag when it is absent. `verify` needs an existing tag, as in a tag-triggered workflow. |
+| `notes-artifact-id`, `notes-sha256` | The outputs of the release notes step. |
+| `latest` | `auto` leaves the latest badge to GitHub; `true` or `false` sets it. |
+| `prerelease` | Marks the release as a prerelease. A prerelease cannot be the latest release. |
+
+</details>
+
+The job fails when the tag names another commit, when the notes differ from the recorded digest, or when a draft release for the tag exists. An existing published release stays unchanged, with a warning when its body differs. When only the release fails, rerun the failed jobs of the original run; a new run skips a published version. A ruleset that blocks tag updates and deletion guarantees that the tag still names the commit after the release.
+
 ## Renovate
 
-Extend the preset and keep the release version in `description`, so Renovate moves every pin together.
+Extend the preset and keep the release version in `description`, so Renovate moves the action, workflow and preset pins together.
 
 <details>
 <summary><strong>renovate.json</strong></summary>
@@ -117,7 +157,7 @@ Extend the preset and keep the release version in `description`, so Renovate mov
 ```json
 {
 	"extends": ["github>stickerdaniel/pr-guardrails#<commit-sha>"],
-	"description": "pr-guardrails v1.3.0"
+	"description": "pr-guardrails v1.4.0"
 }
 ```
 

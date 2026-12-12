@@ -1,8 +1,10 @@
 name: Release
 
 # A merge that adds a new top section to CHANGELOG.md releases that version:
-# the notes job checks the section with the built action, and the publish job
-# tags the merge commit and creates the GitHub Release.
+# the notes job composes the section with the built action, and the release
+# job tags the merge commit and creates the GitHub Release through
+# github-release.yml. The version gate skips a tagged version, so when only the
+# release fails, rerun the failed jobs of the original run.
 on:
   push:
     branches: [main]
@@ -22,7 +24,8 @@ jobs:
     outputs:
       release: ${{ steps.version.outputs.release }}
       version: ${{ steps.version.outputs.version }}
-      notes: ${{ steps.notes.outputs.notes }}
+      notes-artifact-id: ${{ steps.notes.outputs.notes-artifact-id }}
+      notes-sha256: ${{ steps.notes.outputs.notes-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,43 +60,27 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Check the release notes with the built action
+      - name: Compose the release notes with the built action
+        id: notes
         if: steps.version.outputs.release == 'true'
         uses: $/
         with:
           check: release-notes
           release-version: ${{ steps.version.outputs.version }}
+          release-tag: v${{ steps.version.outputs.version }}
+          previous-tag: auto
           notes-file: ${{ runner.temp }}/notes.md
+          notes-artifact: release-notes
 
-      - name: Hand the notes to the publish job
-        id: notes
-        if: steps.version.outputs.release == 'true'
-        run: |
-          set -euo pipefail
-          delimiter="notes-$(openssl rand -hex 16)"
-          {
-            echo "notes<<$delimiter"
-            cat "$RUNNER_TEMP/notes.md"
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
-
-  # Holds the only write token and runs no repository code.
-  publish:
+  release:
     needs: notes
     if: needs.notes.outputs.release == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       contents: write
-    steps:
-      - name: Tag the merge commit and create the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.notes.outputs.version }}
-          NOTES: ${{ needs.notes.outputs.notes }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
-          echo "Released v$VERSION from $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+    uses: ./.github/workflows/github-release.yml
+    with:
+      tag: v${{ needs.notes.outputs.version }}
+      commit: ${{ github.sha }}
+      mode: create
+      notes-artifact-id: ${{ needs.notes.outputs.notes-artifact-id }}
+      notes-sha256: ${{ needs.notes.outputs.notes-sha256 }}
