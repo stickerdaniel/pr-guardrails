@@ -515,7 +515,7 @@ describe('inputs and transport', () => {
 	it.each<[string, (bytes: Buffer) => Layout]>([
 		['an extra file', (bytes) => ({ 'notes.md': bytes.toString('utf8'), 'other.md': 'x' })],
 		['a hidden file', (bytes) => ({ 'notes.md': bytes.toString('utf8'), '.extra': 'x' })],
-		['a symlink to the right bytes', (bytes) => ({ 'real.md': bytes.toString('utf8'), 'notes.md': { symlinkTo: 'notes/real.md' } })]
+		['a sole symlink to the right bytes', (bytes) => ({ '../real.md': bytes.toString('utf8'), 'notes.md': { symlinkTo: 'real.md' } })]
 	])('fails on an artifact with %s', (_, layout) => {
 		const result = release(produce(NOTES, 1), { layout });
 
@@ -546,6 +546,12 @@ describe('wiring', () => {
 		});
 		expect(steps.findIndex((step) => step.name === 'Check the inputs')).toBe(download - 1);
 		expect(steps.findIndex((step) => step.name === 'Create the tag and the release')).toBe(download + 1);
+	});
+
+	it('stages, uploads and records the witness only with a notes-artifact', () => {
+		const witness = action.runs.steps.filter((step) => step.id?.startsWith('witness'));
+		expect(witness.map((step) => step.id)).toEqual(['witness-stage', 'witness-upload', 'witness']);
+		for (const step of witness) expect(step.if, step.id).toBe("inputs.notes-artifact != ''");
 	});
 
 	it('exposes the uploaded id and the recorded digest of the staged file', () => {
