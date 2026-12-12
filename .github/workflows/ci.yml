@@ -88,6 +88,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      notes-artifact-id: ${{ steps.compose.outputs.notes-artifact-id }}
+      notes-sha256: ${{ steps.compose.outputs.notes-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,20 +116,12 @@ jobs:
           notes-file: ${{ runner.temp }}/composed.md
           notes-artifact: ci-release-notes
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ steps.compose.outputs.notes-artifact-id }}
-          path: ${{ runner.temp }}/witness
-
-      - name: Require the witness to hold the composed notes
+      - name: Require the witness digest to match the composed notes
         env:
           NOTES_SHA256: ${{ steps.compose.outputs.notes-sha256 }}
         run: |
           set -euo pipefail
-          ls -A "$RUNNER_TEMP/witness"
-          [ "$(ls -A "$RUNNER_TEMP/witness")" = notes.md ]
-          [ "$(sha256sum "$RUNNER_TEMP/witness/notes.md" | cut -d' ' -f1)" = "$NOTES_SHA256" ]
-          cmp "$RUNNER_TEMP/witness/notes.md" "$RUNNER_TEMP/composed.md"
+          [ "$(sha256sum "$RUNNER_TEMP/composed.md" | cut -d' ' -f1)" = "$NOTES_SHA256" ]
 
       - name: Require the credit and the v1.1.0 compare link
         run: |
@@ -145,3 +140,25 @@ jobs:
         env:
           GUARDRAILS_TOKEN: ${{ github.token }}
         run: bun test/token-gate.ts fixture
+
+  release-notes-witness:
+    name: release-notes witness in a later job
+    needs: release-notes-token
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.release-notes-token.outputs.notes-artifact-id }}
+          path: ${{ runner.temp }}/witness
+
+      - name: Require the witness to hold the composed notes
+        env:
+          NOTES_SHA256: ${{ needs.release-notes-token.outputs.notes-sha256 }}
+        run: |
+          set -euo pipefail
+          ls -A "$RUNNER_TEMP/witness"
+          [ "$(ls -A "$RUNNER_TEMP/witness")" = notes.md ]
+          [ "$(sha256sum "$RUNNER_TEMP/witness/notes.md" | cut -d' ' -f1)" = "$NOTES_SHA256" ]
