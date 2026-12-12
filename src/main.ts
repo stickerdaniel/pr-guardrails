@@ -57,6 +57,7 @@ export const INPUT_NAMES = [
 	'release-tag',
 	'previous-tag',
 	'install-template',
+	'notes-artifact',
 	'expected-jobs',
 	'job-results',
 	'workflow-exceptions'
@@ -76,6 +77,8 @@ export const INVALID_CHANGELOG = 'changelog must be a repository-relative file s
 export const MISSING_NOTES_FILE = 'The release-notes check needs notes-file.';
 export const MISSING_CHANGELOG = 'The release-notes check could not read the changelog.';
 export const MISSING_TEMPLATE = 'The release-notes check could not read install-template.';
+export const INVALID_NOTES_ARTIFACT = 'notes-artifact must be an artifact name without surrounding whitespace.';
+export const NEEDS_COMPOSED_NOTES = 'notes-artifact needs check: release-notes with a release-tag.';
 export const MISSING_ACTIONLINT = 'The workflow-lint check could not find actionlint.';
 export const UNEXPECTED_FAILURE = 'PR Guardrails failed unexpectedly.';
 
@@ -126,6 +129,7 @@ function parseInputs(env: Environment): Inputs {
 		'release-tag': read('release-tag'),
 		'previous-tag': read('previous-tag'),
 		'install-template': read('install-template'),
+		'notes-artifact': read('notes-artifact'),
 		'expected-jobs': read('expected-jobs'),
 		'job-results': read('job-results'),
 		'workflow-exceptions': read('workflow-exceptions')
@@ -311,7 +315,13 @@ function workflowLint(inputs: Inputs, runtime: Runtime): Outcome {
 
 async function outcome(runtime: Runtime): Promise<Outcome> {
 	const inputs = parseInputs(runtime.env);
-	switch (parseMode(inputs.check)) {
+	const mode = parseMode(inputs.check);
+	const artifact = inputs['notes-artifact'];
+	if (artifact !== '') {
+		if (artifact.trim() !== artifact) throw new GuardrailError(INVALID_NOTES_ARTIFACT);
+		if (mode !== 'release-notes' || inputs['release-tag'].trim() === '') throw new GuardrailError(NEEDS_COMPOSED_NOTES);
+	}
+	switch (mode) {
 		case 'metadata':
 			return metadata(inputs, runtime);
 		case 'labels':

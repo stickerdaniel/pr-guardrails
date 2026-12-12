@@ -27,6 +27,8 @@ afterAll(() => rmSync(LOCAL, { recursive: true, force: true }));
 const CONSUMER_CONFIG = `{\n\t"$schema": "https://docs.renovatebot.com/renovate-schema.json",\n\t"extends": ["config:best-practices", "github>stickerdaniel/pr-guardrails#${OLD_SHA}"],\n\t"description": "pr-guardrails v1.0.0"\n}\n`;
 const CONSUMER_WORKFLOW = `name: PR Metadata\non:\n  pull_request_target:\n    types: [opened, edited, reopened, synchronize]\npermissions:\n  pull-requests: read\njobs:\n  metadata:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: stickerdaniel/pr-guardrails@${OLD_SHA} # v1.0.0\n        with:\n          check: metadata\n`;
 
+const CONSUMER_RELEASE = `name: Publish\non:\n  push:\n    branches: [main]\npermissions:\n  contents: read\njobs:\n  github-release:\n    permissions:\n      contents: write\n    uses: stickerdaniel/pr-guardrails/.github/workflows/github-release.yml@${OLD_SHA} # v1.0.0\n    with:\n      tag: v1.0.0\n`;
+
 async function update(manager: string, packageFile: string, content: string, config: Record<string, unknown>) {
 	mkdirSync(path.dirname(path.join(LOCAL, packageFile)), { recursive: true });
 	writeFileSync(path.join(LOCAL, packageFile), content);
@@ -72,6 +74,12 @@ describe('Renovate preset', () => {
 	it('moves the action pin to the same tagged commit', async () => {
 		const updated = await update('github-actions', '.github/workflows/metadata.yml', CONSUMER_WORKFLOW, {});
 		expect(updated).toContain(`stickerdaniel/pr-guardrails@${NEW_SHA} # v1.1.0`);
+		expect(updated).not.toContain(OLD_SHA);
+	});
+
+	it('moves the release workflow pin to the same tagged commit', async () => {
+		const updated = await update('github-actions', '.github/workflows/publish.yml', CONSUMER_RELEASE, {});
+		expect(updated).toContain(`stickerdaniel/pr-guardrails/.github/workflows/github-release.yml@${NEW_SHA} # v1.1.0`);
 		expect(updated).not.toContain(OLD_SHA);
 	});
 

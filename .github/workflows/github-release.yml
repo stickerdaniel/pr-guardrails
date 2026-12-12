@@ -1,0 +1,166 @@
+name: GitHub release
+
+# A caller job with `permissions: contents: write` calls this workflow after
+# its registry publish succeeded. The notes come from the artifact that the
+# action's notes-artifact input uploaded in the same run. When only the
+# release fails, rerun the failed jobs of the original run: it reuses the
+# original notes and finds the tag it already created. A new run never moves
+# or recreates a tag, and no later commit gets the release of a tag that names
+# another commit. The GitHub API cannot create a release only while a tag still
+# names a commit, so the job checks the tag before and after the create; a
+# ruleset that blocks tag updates and deletion makes that a guarantee.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag of the release, such as v1.2.3 or pkg@1.2.3.
+        required: true
+        type: string
+      commit:
+        description: Full SHA of the commit the tag must name, usually github.sha of the publishing run.
+        required: true
+        type: string
+      mode:
+        description: create makes the tag when it is absent; verify needs an existing tag.
+        required: true
+        type: string
+      notes-artifact-id:
+        description: notes-artifact-id output of the pr-guardrails release-notes step.
+        required: true
+        type: string
+      notes-sha256:
+        description: notes-sha256 output of the pr-guardrails release-notes step.
+        required: true
+        type: string
+      latest:
+        description: auto leaves the latest badge to GitHub; true or false sets it.
+        required: false
+        type: string
+        default: auto
+      prerelease:
+        description: Marks the release as a prerelease.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Create the ${{ inputs.tag }} release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      COMMIT: ${{ inputs.commit }}
+      MODE: ${{ inputs.mode }}
+      NOTES_ARTIFACT_ID: ${{ inputs.notes-artifact-id }}
+      NOTES_SHA256: ${{ inputs.notes-sha256 }}
+      LATEST: ${{ inputs.latest }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      # download-artifact fetches every artifact of the run for an empty id.
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$TAG" =~ ^[A-Za-z0-9@][A-Za-z0-9@._+/-]{0,199}$ && "$TAG" != *..* && "$TAG" != *//* && "$TAG" != */ ]] ||
+            fail "tag must be a tag name such as v1.2.3 or pkg@1.2.3."
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "commit must be a full 40-character commit SHA."
+          [[ "$MODE" == create || "$MODE" == verify ]] || fail "mode must be create or verify."
+          [[ "$NOTES_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || fail "notes-artifact-id must be one artifact id."
+          [[ "$NOTES_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "notes-sha256 must be a sha256 digest."
+          [[ "$LATEST" == auto || "$LATEST" == true || "$LATEST" == false ]] || fail "latest must be auto, true or false."
+          [[ "$PRERELEASE" == true || "$PRERELEASE" == false ]] || fail "prerelease must be true or false."
+          [[ "$PRERELEASE" != true || "$LATEST" != true ]] || fail "A prerelease cannot be the latest release."
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.notes-artifact-id }}
+          path: ${{ runner.temp }}/notes
+
+      - name: Create the tag and the release
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+
+          shopt -s nullglob dotglob
+          files=("$RUNNER_TEMP"/notes/*)
+          notes="$RUNNER_TEMP/notes/notes.md"
+          [[ ${#files[@]} -eq 1 && "${files[0]}" == "$notes" && -f "$notes" && ! -L "$notes" ]] ||
+            fail "The notes artifact must hold exactly one regular file, notes.md."
+          [ "$(sha256sum "$notes" | cut -d' ' -f1)" = "$NOTES_SHA256" ] || fail "notes.md is not the release notes the producer recorded."
+
+          # Sets tag_commit to the commit the tag names, or to an empty string
+          # when the tag is absent. Annotated tags are peeled.
+          resolve_tag() {
+            local status=0 type sha depth=0
+            gh api "repos/$GH_REPO/git/ref/tags/$TAG" > "$RUNNER_TEMP/ref.json" 2> "$RUNNER_TEMP/ref.err" || status=$?
+            if [ "$status" -ne 0 ]; then
+              if grep -q 'HTTP 404' "$RUNNER_TEMP/ref.err"; then
+                tag_commit=
+                return 0
+              fi
+              cat "$RUNNER_TEMP/ref.err"
+              fail "Reading the tag $TAG failed."
+            fi
+            type="$(jq -r .object.type "$RUNNER_TEMP/ref.json")"
+            sha="$(jq -r .object.sha "$RUNNER_TEMP/ref.json")"
+            while [ "$type" = tag ]; do
+              depth=$((depth + 1))
+              [ "$depth" -le 10 ] || fail "The tag $TAG nests more than 10 tag objects."
+              gh api "repos/$GH_REPO/git/tags/$sha" > "$RUNNER_TEMP/tag.json" || fail "Reading the tag object $sha failed."
+              type="$(jq -r .object.type "$RUNNER_TEMP/tag.json")"
+              sha="$(jq -r .object.sha "$RUNNER_TEMP/tag.json")"
+            done
+            [ "$type" = commit ] || fail "The tag $TAG names a $type, not a commit."
+            tag_commit="$sha"
+          }
+
+          require_tag() {
+            resolve_tag
+            [ -n "$tag_commit" ] || fail "The tag $TAG is absent$1."
+            [ "$tag_commit" = "$COMMIT" ] || fail "The tag $TAG names $tag_commit, not $COMMIT$1."
+          }
+
+          resolve_tag
+          if [ -z "$tag_commit" ]; then
+            [ "$MODE" = create ] || fail "The tag $TAG is absent, and verify mode never creates it."
+            status=0
+            gh api -X POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" > /dev/null 2> "$RUNNER_TEMP/create.err" || status=$?
+            if [ "$status" -ne 0 ]; then
+              grep -qE 'HTTP (409|422)' "$RUNNER_TEMP/create.err" || { cat "$RUNNER_TEMP/create.err"; fail "Creating the tag $TAG failed."; }
+              require_tag " after a conflicting create"
+            fi
+            echo "Created the tag $TAG at $COMMIT."
+          elif [ "$tag_commit" != "$COMMIT" ]; then
+            fail "The tag $TAG names $tag_commit, not $COMMIT."
+          fi
+
+          # Drafts appear only in the list, and only for a token with push access.
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$RUNNER_TEMP/pages.json" ||
+            fail "Listing the releases failed."
+          jq --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)]' "$RUNNER_TEMP/pages.json" > "$RUNNER_TEMP/matches.json"
+          if [ "$(jq '[.[] | select(.draft | not)] | length' "$RUNNER_TEMP/matches.json")" -gt 0 ]; then
+            echo "$TAG already has a release"
+            published="$(jq -j '[.[] | select(.draft | not)][0].body // ""' "$RUNNER_TEMP/matches.json" | sha256sum | cut -d' ' -f1)"
+            [ "$published" = "$NOTES_SHA256" ] || echo "::warning::The $TAG release body has sha256 $published, the notes of this run $NOTES_SHA256."
+            exit 0
+          fi
+          [ "$(jq length "$RUNNER_TEMP/matches.json")" -eq 0 ] ||
+            fail "A draft release for $TAG exists. Publish or delete it by hand, then rerun the failed jobs."
+
+          require_tag " before the release"
+          args=(--verify-tag --title "$TAG" --notes-file "$notes" --prerelease="$PRERELEASE")
+          [ "$LATEST" = auto ] || args+=(--latest="$LATEST")
+          gh release create "$TAG" "${args[@]}"
+
+          require_tag " after the release"
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json" || fail "Reading the new $TAG release failed."
+          [ "$(jq -r .draft "$RUNNER_TEMP/release.json")" = false ] || fail "The new $TAG release is a draft."
+          [ "$(jq -j '.body // ""' "$RUNNER_TEMP/release.json" | sha256sum | cut -d' ' -f1)" = "$NOTES_SHA256" ] ||
+            fail "The new $TAG release body differs from the recorded notes."
+          echo "Released $TAG at $COMMIT with notes sha256 $NOTES_SHA256." >> "$GITHUB_STEP_SUMMARY"
