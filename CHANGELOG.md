@@ -4,6 +4,13 @@ Entries start with 1.2.0. The tags v1.0.0 and v1.1.0 have no entries here.
 
 <!-- towncrier release notes start -->
 
+## 1.4.0 (2026-12-12)
+
+### Features
+
+- Add github-release.yml and notes-artifact to tag a release and publish its composed notes. ([#9](https://github.com/stickerdaniel/pr-guardrails/pull/9))
+
+
 ## 1.3.0 (2026-12-12)
 
 ### Features
