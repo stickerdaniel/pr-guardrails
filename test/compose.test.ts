@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { type Fetch, INVALID_LOGIN, OUT_OF_TIME } from '../src/github';
-import { MISSING_TEMPLATE, NEEDS_COMPOSED_NOTES } from '../src/main';
+import { INVALID_NOTES_ARTIFACT, MISSING_TEMPLATE, NEEDS_COMPOSED_NOTES } from '../src/main';
 import {
 	BAD_PLACEHOLDER,
 	INVALID_SHA,
@@ -196,6 +196,15 @@ describe('raw mode', () => {
 	])('refuses notes-artifact for %s', async (_, inputs) => {
 		const result = await run({ root: LINKEDIN, inputs: { ...inputs, 'notes-artifact': 'release-notes' } });
 		expect(result.errors).toEqual([NEEDS_COMPOSED_NOTES]);
+		expect(result.body).toBeUndefined();
+	});
+
+	it.each([' ', ' release-notes'])('refuses notes-artifact %p', async (artifact) => {
+		const result = await run({
+			root: LINKEDIN,
+			inputs: { 'release-version': '4.32.0', changelog: 'docs/CHANGELOG.md', 'notes-artifact': artifact }
+		});
+		expect(result.errors).toEqual([INVALID_NOTES_ARTIFACT]);
 		expect(result.body).toBeUndefined();
 	});
 });

@@ -104,7 +104,7 @@ The job needs `contents: read`.
 | `previous-tag` | `auto` links the previous release of the same tag prefix; a stable release skips prereleases. An exact tag links that tag. Empty leaves the link out. |
 | `install-template` | A file with a `## Install or update` heading, added after the changes. `$VERSION` and `${VERSION}` become the version. |
 | `changelog` | The changelog file, `CHANGELOG.md` by default. |
-| `notes-artifact` | An artifact name. The step uploads the notes as `notes.md` for 90 days and sets the `notes-artifact-id` and `notes-sha256` outputs for the release job. Needs `release-tag`. |
+| `notes-artifact` | An artifact name. The step uploads the notes as `notes.md` for 90 days and sets the `notes-artifact-id` and `notes-sha256` outputs for [GitHub releases](#github-releases). Needs `release-tag`. Empty uploads nothing. |
 
 </details>
 
@@ -113,9 +113,36 @@ The job needs `contents: read`.
 `github-release.yml` tags the published commit and creates the GitHub Release from the notes artifact of the same run. The registry publish job stays in your workflow: PyPI does not accept a reusable workflow as a trusted publisher, and npm checks the calling workflow's name.
 
 <details>
-<summary><strong>Job</strong></summary>
+<summary><strong>Main-triggered release</strong></summary>
+
+The pack job composes the notes with `notes-artifact` and passes the witness on as job outputs. The release job creates the tag at the published commit.
 
 ```yaml
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      notes-artifact-id: ${{ steps.notes.outputs.notes-artifact-id }}
+      notes-sha256: ${{ steps.notes.outputs.notes-sha256 }}
+    steps:
+      # Checkout, the version step and the tarball build go here.
+      - id: notes
+        uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.4.0
+        with:
+          check: release-notes
+          release-version: ${{ steps.version.outputs.version }}
+          release-tag: v${{ steps.version.outputs.version }}
+          previous-tag: auto
+          notes-file: ${{ runner.temp }}/notes.md
+          notes-artifact: release-notes
+
+  publish:
+    needs: pack
+    # The registry publish job with its OIDC token and environment.
+
   github-release:
     needs: [pack, publish]
     permissions:
@@ -125,6 +152,27 @@ The job needs `contents: read`.
       tag: v${{ needs.pack.outputs.version }}
       commit: ${{ github.sha }}
       mode: create
+      notes-artifact-id: ${{ needs.pack.outputs.notes-artifact-id }}
+      notes-sha256: ${{ needs.pack.outputs.notes-sha256 }}
+```
+
+</details>
+
+<details>
+<summary><strong>Tag-triggered release</strong></summary>
+
+A workflow that runs on a pushed tag uses `verify` mode, so the job never creates a tag.
+
+```yaml
+  github-release:
+    needs: [pack, publish]
+    permissions:
+      contents: write
+    uses: stickerdaniel/pr-guardrails/.github/workflows/github-release.yml@<commit-sha> # v1.4.0
+    with:
+      tag: ${{ github.ref_name }}
+      commit: ${{ github.sha }}
+      mode: verify
       notes-artifact-id: ${{ needs.pack.outputs.notes-artifact-id }}
       notes-sha256: ${{ needs.pack.outputs.notes-sha256 }}
 ```

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -10,14 +10,27 @@ interface Step {
 	id?: string;
 	name?: string;
 	run?: string;
+	uses?: string;
+	if?: string;
+	with?: Record<string, unknown>;
+}
+
+interface Job {
+	if?: string;
+	needs?: string | string[];
+	uses?: string;
+	with?: Record<string, unknown>;
+	outputs?: Record<string, string>;
+	permissions?: Record<string, string>;
+	steps?: Step[];
 }
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const STUB = path.join(import.meta.dirname, 'fixtures/gh-stub.ts');
-const workflow = parseYaml(readFileSync(path.join(ROOT, '.github/workflows/github-release.yml'), 'utf8')) as {
-	jobs: { release: { steps: Step[] } };
-};
-const action = parseYaml(readFileSync(path.join(ROOT, 'action.yml'), 'utf8')) as { runs: { steps: Step[] } };
+const read = <T>(file: string): T => parseYaml(readFileSync(path.join(ROOT, file), 'utf8')) as T;
+const workflow = read<{ jobs: { release: { steps: Step[] } } }>('.github/workflows/github-release.yml');
+const action = read<{ outputs: Record<string, { value: string }>; runs: { steps: Step[] } }>('action.yml');
+const selfRelease = read<{ jobs: { notes: Job & { steps: Step[] }; release: Job } }>('.github/workflows/release.yml');
 
 function script(steps: Step[], find: (step: Step) => boolean): string {
 	const run = steps.find(find)?.run;
@@ -29,6 +42,7 @@ const STAGE = script(action.runs.steps, (step) => step.id === 'witness-stage');
 const RECORD = script(action.runs.steps, (step) => step.id === 'witness');
 const CHECK = script(workflow.jobs.release.steps, (step) => step.name === 'Check the inputs');
 const CREATE = script(workflow.jobs.release.steps, (step) => step.name === 'Create the tag and the release');
+const GATE = script(selfRelease.jobs.notes.steps, (step) => step.id === 'version');
 
 const REPO = 'o/r';
 const TAG = 'pkg@1.2.0';
@@ -43,7 +57,10 @@ interface Witness {
 	summary: string;
 }
 
+type Layout = Record<string, string | { symlinkTo: string }>;
+
 interface Options {
+	layout?: (bytes: Buffer) => Layout;
 	mode?: string;
 	latest?: string;
 	prerelease?: string;
@@ -140,7 +157,14 @@ function release(witness: Pick<Witness, 'artifactId' | 'sha256'>, options: Optio
 	downloads.push(witness.artifactId);
 	mkdirSync(path.join(temp, 'notes'));
 	const bytes = store.get(witness.artifactId);
-	if (bytes !== undefined) writeFileSync(path.join(temp, 'notes/notes.md'), bytes);
+	if (bytes !== undefined) {
+		const layout = options.layout?.(bytes) ?? { 'notes.md': bytes.toString('utf8') };
+		for (const [name, content] of Object.entries(layout)) {
+			const target = path.join(temp, 'notes', name);
+			if (typeof content === 'string') writeFileSync(target, content);
+			else symlinkSync(path.join(temp, content.symlinkTo), target);
+		}
+	}
 	return bash(CREATE, environment);
 }
 
@@ -488,6 +512,18 @@ describe('inputs and transport', () => {
 		expect(state().log).toEqual([]);
 	});
 
+	it.each<[string, (bytes: Buffer) => Layout]>([
+		['an extra file', (bytes) => ({ 'notes.md': bytes.toString('utf8'), 'other.md': 'x' })],
+		['a hidden file', (bytes) => ({ 'notes.md': bytes.toString('utf8'), '.extra': 'x' })],
+		['a symlink to the right bytes', (bytes) => ({ 'real.md': bytes.toString('utf8'), 'notes.md': { symlinkTo: 'notes/real.md' } })]
+	])('fails on an artifact with %s', (_, layout) => {
+		const result = release(produce(NOTES, 1), { layout });
+
+		expect(result.status).not.toBe(0);
+		expect(result.stdout).toContain('exactly one regular file');
+		expect(state().log).toEqual([]);
+	});
+
 	it('fails on a digest mismatch and touches nothing', () => {
 		const witness = produce(NOTES, 1);
 		store.set(witness.artifactId, Buffer.from(`${NOTES}tampered\n`));
@@ -497,5 +533,84 @@ describe('inputs and transport', () => {
 		expect(result.status).not.toBe(0);
 		expect(result.stdout).toContain('is not the release notes the producer recorded');
 		expect(state().log).toEqual([]);
+	});
+});
+
+describe('wiring', () => {
+	it('checks the inputs, then downloads exactly the notes artifact id, then releases', () => {
+		const steps = workflow.jobs.release.steps;
+		const download = steps.findIndex((step) => step.uses?.startsWith('actions/download-artifact@'));
+		expect(steps[download]).toMatchObject({
+			uses: 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
+			with: { 'artifact-ids': '${{ inputs.notes-artifact-id }}', path: '${{ runner.temp }}/notes' }
+		});
+		expect(steps.findIndex((step) => step.name === 'Check the inputs')).toBe(download - 1);
+		expect(steps.findIndex((step) => step.name === 'Create the tag and the release')).toBe(download + 1);
+	});
+
+	it('exposes the uploaded id and the recorded digest of the staged file', () => {
+		const upload = action.runs.steps.find((step) => step.id === 'witness-upload');
+		expect(upload?.with).toMatchObject({ path: '${{ steps.witness-stage.outputs.file }}', overwrite: true, 'retention-days': 90 });
+		expect(action.runs.steps.find((step) => step.id === 'witness')?.run).toContain('sha256sum "$FILE"');
+		expect(action.outputs['notes-artifact-id']?.value).toBe('${{ steps.witness-upload.outputs.artifact-id }}');
+		expect(action.outputs['notes-sha256']?.value).toBe('${{ steps.witness.outputs.sha256 }}');
+	});
+
+	it('passes the pr-guardrails notes witness and commit to the release job', () => {
+		const { notes, release: job } = selfRelease.jobs;
+		expect(notes.steps.find((step) => step.id === 'notes')?.with).toMatchObject({ 'notes-artifact': 'release-notes' });
+		expect(notes.outputs).toMatchObject({
+			'notes-artifact-id': '${{ steps.notes.outputs.notes-artifact-id }}',
+			'notes-sha256': '${{ steps.notes.outputs.notes-sha256 }}'
+		});
+		expect(job).toMatchObject({
+			needs: 'notes',
+			if: "needs.notes.outputs.release == 'true'",
+			permissions: { contents: 'write' },
+			uses: './.github/workflows/github-release.yml',
+			with: {
+				tag: 'v${{ needs.notes.outputs.version }}',
+				commit: '${{ github.sha }}',
+				mode: 'create',
+				'notes-artifact-id': '${{ needs.notes.outputs.notes-artifact-id }}',
+				'notes-sha256': '${{ needs.notes.outputs.notes-sha256 }}'
+			}
+		});
+	});
+});
+
+describe('pr-guardrails version gate', () => {
+	function gate() {
+		writeFileSync(path.join(root, 'CHANGELOG.md'), '# Changelog\n\n## 1.4.0 (2026-12-12)\n\n### Features\n\n- A.\n');
+		edit((current) => {
+			current.repository = 'stickerdaniel/pr-guardrails';
+		});
+		const output = path.join(root, 'gate-output');
+		writeFileSync(output, '');
+		const result = bash(GATE, { RUNNER_TEMP: root, GITHUB_REPOSITORY: 'stickerdaniel/pr-guardrails', GITHUB_OUTPUT: output });
+		return { ...result, output: readFileSync(output, 'utf8') };
+	}
+
+	it('releases an untagged version', () => {
+		expect(gate().output).toBe('release=true\nversion=1.4.0\n');
+	});
+
+	it('skips a tagged version, so a rerun of all jobs releases nothing', () => {
+		edit((current) => {
+			current.refs['v1.4.0'] = commit(COMMIT);
+		});
+
+		expect(gate().output).toBe('release=false\nversion=1.4.0\n');
+	});
+
+	it('fails on a tag lookup error', () => {
+		edit((current) => {
+			current.faults.refReadStatus = 502;
+		});
+
+		const result = gate();
+
+		expect(result.status).not.toBe(0);
+		expect(result.output).toBe('');
 	});
 });
