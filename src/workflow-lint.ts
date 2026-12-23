@@ -45,7 +45,8 @@ const SAFE_EVENT_VALUES = new Set([
 	'event.number',
 	'event.pull_request.number',
 	'event.pull_request.head.sha',
-	'event.pull_request.base.sha'
+	'event.pull_request.base.sha',
+	'event.workflow_run.head_sha'
 ]);
 const STRING_LITERAL = /'(?:[^']|'')*'/gu;
 const GITHUB_CONTEXT = /github/giu;
