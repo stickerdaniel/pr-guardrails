@@ -438,6 +438,10 @@ describe('workflow lint', () => {
 		['an index after a safe chain', "${{ github.event.pull_request['title'] }}"],
 		['a member after a safe value', '${{ github.event.pull_request.head.sha.length }}'],
 		['a spaced head_ref in upper case', '${{ GITHUB . HEAD_REF }}'],
+		['the branch name of a workflow_run', '${{ github.event.workflow_run.head_branch }}'],
+		['the title of a workflow_run', '${{ github.event.workflow_run.display_title }}'],
+		['the commit message of a workflow_run', '${{ github.event.workflow_run.head_commit.message }}'],
+		['a member after the head SHA of a workflow_run', '${{ github.event.workflow_run.head_sha.length }}'],
 		['a literal that holds the closing braces', "${{ format('}}{0}', github.event.pull_request.title) }}"]
 	])('fails %s of the github context in privileged env', async (_label, expression) => {
 		const text = privileged(labelJob('', `      - env:\n          BODY: ${expression}\n        run: bash -c "$BODY"\n`));
@@ -460,6 +464,16 @@ describe('workflow lint', () => {
 		expect(await lintLabel(privileged(labelJob(values, step)))).toEqual([]);
 	});
 
+	it.each([
+		['passes the head SHA', '${{ github.event.workflow_run.head_sha }}', []],
+		['fails the branch name', '${{ github.event.workflow_run.head_branch }}', [held('concurrency.group', 'job status', '.github/workflows/status.yml')]]
+	])('%s of a workflow_run in a concurrency group', async (_label, group, expected) => {
+		const job = `  status:\n    runs-on: ubuntu-latest\n    permissions:\n      statuses: write\n    concurrency:\n      group: status-${group}\n    steps:\n      - run: echo okay\n`;
+		const root = workspace({ '.github/workflows/status.yml': workflow(WORKFLOW_RUN, job, 'permissions: {}\n') });
+		const exception = { ...runException('status.yml', 'status'), permissions: { statuses: 'write' } };
+		expect((await lint(root, JSON.stringify([exception]))).errors).toEqual(expected);
+	});
+
 	it('passes the title in run-name and the number in the workflow concurrency group', async () => {
 		const top = `run-name: ${TITLE}\nconcurrency:\n  group: label-\${{ github.event.pull_request.number }}\n  cancel-in-progress: true\n`;
 		expect(await lintLabel(privileged(labelJob(''), top))).toEqual([]);
@@ -474,6 +488,7 @@ describe('workflow lint', () => {
 			'${{ github.event.pull_request.number }}',
 			'${{ github . event . pull_request . head . sha }}',
 			'${{ github.event.pull_request.base.sha }}',
+			'${{ github.event.workflow_run.head_sha }}',
 			"${{ contains(github.ref, 'github') }}",
 			'${{ steps.github.outputs.ref }}'
 		];
