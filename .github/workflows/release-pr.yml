@@ -2,9 +2,9 @@ name: Release PR
 
 # A caller job with `contents: write` and `pull-requests: write` calls this
 # workflow on each push to the default branch. The prepare job runs the
-# caller's command with a read-only token and hands over a patch. The update
-# job runs no code of the repository, so it trusts nothing the prepare job
-# reports and checks every changed path before it writes.
+# caller's command with a read-only token and hands over a patch and the text of
+# the pull request. The update job has the write token, so it runs no code of
+# the repository, restores no cache and checks every changed path.
 on:
   workflow_call:
     inputs:
