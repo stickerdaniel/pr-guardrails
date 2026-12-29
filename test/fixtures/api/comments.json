@@ -1,0 +1,20 @@
+[
+  {
+    "id": 8185412044,
+    "user": {
+      "login": "github-actions[bot]",
+      "id": 41898282,
+      "type": "Bot"
+    },
+    "body": "<!-- pr-guardrails:release v0.0.2 -->\nProbe text without a name."
+  },
+  {
+    "id": 8185412240,
+    "user": {
+      "login": "github-actions[bot]",
+      "id": 41898282,
+      "type": "Bot"
+    },
+    "body": "<!-- pr-guardrails:release v0.0.2 -->\nProbe text without a name."
+  }
+]

@@ -1,0 +1,61 @@
+name: Release comment
+
+# A caller job with `contents: read` and `pull-requests: write` calls this
+# workflow after the job that made the GitHub release. Runs for one tag wait
+# for each other, because two runs at the same time would both find no comment
+# and post it twice.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag of the published release, such as v1.2.3 or pkg@1.2.3.
+        required: true
+        type: string
+      version:
+        description: Version of the changelog section, such as 1.2.3.
+        required: true
+        type: string
+      project:
+        description: Name of the project in the comment.
+        required: true
+        type: string
+      changelog:
+        description: Changelog file.
+        required: false
+        type: string
+        default: CHANGELOG.md
+      skip-authors:
+        description: Comma-separated logins that get no comment besides the repository owner. none skips nobody, the owner included.
+        required: false
+        type: string
+        default: ""
+      dry-run:
+        description: Lists the comments in the job summary and posts nothing.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: release-comment-${{ inputs.tag }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  comment:
+    name: Comment on the pull requests of ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: $/
+        with:
+          check: release-comment
+          release-tag: ${{ inputs.tag }}
+          release-version: ${{ inputs.version }}
+          project: ${{ inputs.project }}
+          changelog: ${{ inputs.changelog }}
+          skip-authors: ${{ inputs.skip-authors }}
+          dry-run: ${{ inputs.dry-run }}

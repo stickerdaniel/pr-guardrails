@@ -116,7 +116,7 @@ const folded = (login: string): string => login.toLowerCase();
 
 function pullLink(repository: string): RegExp {
 	const escaped = repository.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
-	return new RegExp(`\\[#([0-9]+)\\]\\(https://github\\.com/${escaped}/pull/\\1\\)`, 'gu');
+	return new RegExp(`\\[#([1-9][0-9]*)\\]\\(https://github\\.com/${escaped}/pull/\\1\\)`, 'gu');
 }
 
 export function linkedPullRequests(section: string, repository: string): string[] {

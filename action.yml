@@ -7,7 +7,7 @@ branding:
 
 inputs:
   check:
-    description: The check to run. metadata, labels, rendered-media, fragment, release-notes, next-version, release-pr-body, verdict or workflow-lint.
+    description: The check to run. metadata, labels, rendered-media, fragment, release-notes, next-version, release-pr-body, release-comment, verdict or workflow-lint.
     required: true
   metadata-checks:
     description: Comma-separated metadata predicates. title, english and regression.
@@ -50,7 +50,7 @@ inputs:
     required: false
     default: ""
   release-tag:
-    description: Tag of this release, such as v1.2.3. Non-empty makes notes-file the composed GitHub release body and needs contents read.
+    description: Tag of this release, such as v1.2.3. release-comment needs it. For release-notes, non-empty makes notes-file the composed GitHub release body and needs contents read.
     required: false
     default: ""
   previous-tag:
@@ -85,6 +85,18 @@ inputs:
     description: The pinned output of next-version, for release-pr-body. true keeps the version for later updates of the pull request.
     required: false
     default: ""
+  project:
+    description: Name of the project in the text of release-comment.
+    required: false
+    default: ""
+  skip-authors:
+    description: Comma-separated logins that get no release-comment besides the repository owner. none skips nobody, the owner included.
+    required: false
+    default: ""
+  dry-run:
+    description: true makes release-comment list the comments without posting them.
+    required: false
+    default: "false"
   expected-jobs:
     description: JSON array of the job IDs in needs that must succeed.
     required: false
@@ -144,7 +156,7 @@ runs:
       working-directory: ${{ github.action_path }}
       env:
         GUARDRAILS_INPUTS: ${{ toJSON(inputs) }}
-        GUARDRAILS_TOKEN: ${{ (contains(fromJSON('["metadata","labels","rendered-media","fragment","next-version"]'), inputs.check) || (inputs.check == 'release-notes' && inputs.release-tag != '')) && github.token || '' }}
+        GUARDRAILS_TOKEN: ${{ (contains(fromJSON('["metadata","labels","rendered-media","fragment","next-version","release-comment"]'), inputs.check) || (inputs.check == 'release-notes' && inputs.release-tag != '')) && github.token || '' }}
         GUARDRAILS_ACTIONLINT: ${{ inputs.check == 'workflow-lint' && format('{0}/actionlint/actionlint', runner.temp) || '' }}
       run: bun --no-env-file --no-install "$GITHUB_ACTION_PATH/dist/guardrails.mjs"
 
