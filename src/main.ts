@@ -1,5 +1,5 @@
 import { englishDiagnostics, englishPassNote, evaluateMetadata } from './english/metadata';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { checkFragments, isRelativePath, parseCategories, parseDirectory, parsePaths } from './fragment';
 import {
@@ -25,6 +25,7 @@ import {
 	parseVersion,
 	releaseNotes
 } from './release-notes';
+import { INVALID_BRANCH, nextVersion, releasePrBody, releaseTitle } from './release-pr';
 import { checkRegressionGuard } from './regression';
 import { hasComparison, mediaDiagnostic, parseRenderedPolicy, renderedFiles } from './rendered-media';
 import { HINT, isRenovate, titleDiagnostic } from './title';
@@ -37,6 +38,8 @@ export const MODES = [
 	'rendered-media',
 	'fragment',
 	'release-notes',
+	'next-version',
+	'release-pr-body',
 	'verdict',
 	'workflow-lint'
 ] as const;
@@ -58,6 +61,11 @@ export const INPUT_NAMES = [
 	'previous-tag',
 	'install-template',
 	'notes-artifact',
+	'first-version',
+	'tag-prefix',
+	'release-branch',
+	'release-entries',
+	'release-pinned',
 	'expected-jobs',
 	'job-results',
 	'workflow-exceptions'
@@ -72,13 +80,14 @@ export const INVALID_INPUTS = 'The action inputs could not be read.';
 export const UNKNOWN_INPUT = 'The action received an input it does not define.';
 export const INVALID_MODE = `check must be one of ${MODES.join(', ')}.`;
 export const INVALID_METADATA_CHECKS = `metadata-checks must be a comma-separated subset of ${METADATA_CHECKS.join(', ')}.`;
-export const MISSING_WORKSPACE = 'The release-notes check needs GITHUB_WORKSPACE.';
+export const MISSING_WORKSPACE = 'This check needs GITHUB_WORKSPACE.';
 export const INVALID_CHANGELOG = 'changelog must be a repository-relative file such as CHANGELOG.md.';
-export const MISSING_NOTES_FILE = 'The release-notes check needs notes-file.';
-export const MISSING_CHANGELOG = 'The release-notes check could not read the changelog.';
+export const MISSING_NOTES_FILE = 'This check needs notes-file.';
+export const MISSING_CHANGELOG = 'The changelog could not be read.';
 export const MISSING_TEMPLATE = 'The release-notes check could not read install-template.';
 export const INVALID_NOTES_ARTIFACT = 'notes-artifact must be an artifact name without surrounding whitespace.';
 export const NEEDS_COMPOSED_NOTES = 'notes-artifact needs check: release-notes with a release-tag.';
+export const INVALID_ENTRIES = 'release-entries must be the entries output of the next-version check.';
 export const MISSING_ACTIONLINT = 'The workflow-lint check could not find actionlint.';
 export const UNEXPECTED_FAILURE = 'PR Guardrails failed unexpectedly.';
 
@@ -92,6 +101,7 @@ export interface Runtime {
 interface Outcome {
 	errors: Annotation[];
 	notes: string[];
+	outputs?: Readonly<Record<string, string>>;
 }
 
 const errors = (messages: readonly string[], notes: string[] = []): Outcome => ({
@@ -130,6 +140,11 @@ function parseInputs(env: Environment): Inputs {
 		'previous-tag': read('previous-tag'),
 		'install-template': read('install-template'),
 		'notes-artifact': read('notes-artifact'),
+		'first-version': read('first-version'),
+		'tag-prefix': read('tag-prefix'),
+		'release-branch': read('release-branch'),
+		'release-entries': read('release-entries'),
+		'release-pinned': read('release-pinned'),
 		'expected-jobs': read('expected-jobs'),
 		'job-results': read('job-results'),
 		'workflow-exceptions': read('workflow-exceptions')
@@ -245,33 +260,98 @@ function readOptional(file: string): string | undefined {
 	}
 }
 
-async function release(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
-	const version = parseVersion(inputs['release-version']);
-	const directory = parseDirectory(inputs['fragment-directory']);
+interface Changelog {
+	workspace: string;
+	changelogPath: string;
+	changelog: string;
+}
+
+function readChangelog(inputs: Inputs, env: Environment): Changelog {
 	const changelogPath = inputs.changelog.trim();
 	if (!isRelativePath(changelogPath)) throw new GuardrailError(INVALID_CHANGELOG);
-	const notesFile = inputs['notes-file'].trim();
-	if (notesFile === '') throw new GuardrailError(MISSING_NOTES_FILE);
-	const releaseTag = inputs['release-tag'].trim();
-	const previousTag = inputs['previous-tag'].trim();
-	const templatePath = inputs['install-template'].trim();
-	if (releaseTag === '' && (previousTag !== '' || templatePath !== '')) throw new GuardrailError(NEEDS_RELEASE_TAG);
-	if (templatePath !== '' && !isRelativePath(templatePath)) throw new GuardrailError(INVALID_TEMPLATE);
-	const workspace = runtime.env.GITHUB_WORKSPACE ?? '';
+	const workspace = env.GITHUB_WORKSPACE ?? '';
 	if (workspace === '') throw new GuardrailError(MISSING_WORKSPACE);
-	let changelog: string;
-	try {
-		changelog = readFileSync(path.join(workspace, changelogPath), 'utf8');
-	} catch {
-		throw new GuardrailError(MISSING_CHANGELOG);
-	}
+	const changelog = readOptional(path.join(workspace, changelogPath));
+	if (changelog === undefined) throw new GuardrailError(MISSING_CHANGELOG);
+	return { workspace, changelogPath, changelog };
+}
+
+function pendingFragments(workspace: string, directory: string): string[] {
 	let entries: string[];
 	try {
 		entries = readdirSync(path.join(workspace, directory));
 	} catch {
 		entries = [];
 	}
-	const pending = entries.filter((name) => name !== 'README.md' && !name.startsWith('.')).sort();
+	return entries.filter((name) => name !== 'README.md' && !name.startsWith('.')).sort();
+}
+
+function notesFileOf(inputs: Inputs): string {
+	const notesFile = inputs['notes-file'].trim();
+	if (notesFile === '') throw new GuardrailError(MISSING_NOTES_FILE);
+	return notesFile;
+}
+
+function releaseBranch(inputs: Inputs): string {
+	const branch = inputs['release-branch'].trim();
+	if (!isRelativePath(branch)) throw new GuardrailError(INVALID_BRANCH);
+	return branch;
+}
+
+async function next(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
+	const { workspace, changelog } = readChangelog(inputs, runtime.env);
+	const fragments = pendingFragments(workspace, parseDirectory(inputs['fragment-directory']));
+	const found = nextVersion({
+		changelog,
+		fragments,
+		categories: parseCategories(inputs['fragment-categories']),
+		requested: inputs['release-version'],
+		first: inputs['first-version'],
+		openBody: await new GitHub(runtime.env, runtime.fetch).releasePullBody(releaseBranch(inputs))
+	});
+	if (found === undefined) {
+		return { ...errors([], ['No changelog fragment is pending, so there is no release.']), outputs: { release: 'false' } };
+	}
+	const { version, pinned } = found;
+	const title = releaseTitle(inputs['tag-prefix'].trim(), version);
+	return {
+		...errors([], [`${title}, ${pinned ? 'a version set by hand' : 'computed'} for ${fragments.length} fragment(s).`]),
+		outputs: { release: 'true', version, pinned: String(pinned), entries: String(fragments.length) }
+	};
+}
+
+function releasePr(inputs: Inputs, runtime: Runtime): Outcome {
+	const { env } = runtime;
+	const { workspace, changelogPath, changelog } = readChangelog(inputs, env);
+	const notesFile = notesFileOf(inputs);
+	const entries = inputs['release-entries'].trim();
+	if (!/^[1-9]\d*$/u.test(entries)) throw new GuardrailError(INVALID_ENTRIES);
+	const body = releasePrBody({
+		changelog,
+		changelogPath,
+		version: inputs['release-version'],
+		tagPrefix: inputs['tag-prefix'].trim(),
+		entries: Number(entries),
+		pinned: inputs['release-pinned'].trim() === 'true',
+		repository: env.GITHUB_REPOSITORY ?? '',
+		base: env.GITHUB_BASE_REF || (env.GITHUB_REF_NAME ?? ''),
+		branch: releaseBranch(inputs)
+	});
+	writeFileSync(path.resolve(workspace, notesFile), body);
+	return errors([], [`The release PR body is in ${notesFile}.`]);
+}
+
+async function release(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
+	const version = parseVersion(inputs['release-version']);
+	const directory = parseDirectory(inputs['fragment-directory']);
+	const notesFile = notesFileOf(inputs);
+	const releaseTag = inputs['release-tag'].trim();
+	const previousTag = inputs['previous-tag'].trim();
+	const templatePath = inputs['install-template'].trim();
+	if (releaseTag === '' && (previousTag !== '' || templatePath !== '')) throw new GuardrailError(NEEDS_RELEASE_TAG);
+	if (templatePath !== '' && !isRelativePath(templatePath)) throw new GuardrailError(INVALID_TEMPLATE);
+	const { workspace, changelogPath, changelog } = readChangelog(inputs, runtime.env);
+	const pending = pendingFragments(workspace, directory);
 	const result = releaseNotes({ version, changelog, changelogPath, directory, pending });
 	if (!result.valid) return errors(result.errors);
 	const passed = `The ${version} release notes passed and are in ${notesFile}.`;
@@ -332,6 +412,10 @@ async function outcome(runtime: Runtime): Promise<Outcome> {
 			return fragment(inputs, runtime);
 		case 'release-notes':
 			return release(inputs, runtime);
+		case 'next-version':
+			return next(inputs, runtime);
+		case 'release-pr-body':
+			return releasePr(inputs, runtime);
 		case 'verdict':
 			return verdict(inputs);
 		case 'workflow-lint':
@@ -347,6 +431,10 @@ export async function runGuardrails(runtime: Runtime): Promise<number> {
 		result = errors([error instanceof GuardrailError ? error.message : UNEXPECTED_FAILURE]);
 	}
 	for (const note of result.notes) runtime.print(note);
+	const outputFile = runtime.env.GITHUB_OUTPUT ?? '';
+	if (outputFile !== '') {
+		for (const [name, value] of Object.entries(result.outputs ?? {})) appendFileSync(outputFile, `${name}=${value}\n`);
+	}
 	for (const annotation of result.errors) runtime.print(errorCommand(annotation));
 	return result.errors.length === 0 ? 0 : 1;
 }

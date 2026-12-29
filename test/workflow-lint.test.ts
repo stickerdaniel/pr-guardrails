@@ -140,6 +140,18 @@ describe('workflow lint', () => {
 		expect((await lint(root)).errors).toContain('.github/workflows/ci.yml: job build requests write permissions on a pull request event.');
 	});
 
+	it('passes only the write permissions of a reviewed exception on a pull request event', async () => {
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n', '    permissions:\n      contents: write\n      pull-requests: write\n'))
+		});
+		const exception = (permissions: Record<string, string>) =>
+			JSON.stringify([{ path: '.github/workflows/ci.yml', job: 'build', event: 'pull_request', permissions }]);
+		expect((await lint(root, exception({ contents: 'write', 'pull-requests': 'write' }))).errors).toEqual([]);
+		expect((await lint(root, exception({ contents: 'write' }))).errors).toEqual([
+			'.github/workflows/ci.yml: job build requests write permissions on a pull request event.'
+		]);
+	});
+
 	it('passes write permissions on a push-only workflow', async () => {
 		const root = workspace({
 			'.github/workflows/release.yml': workflow('  push:\n    branches: [main]', readJob('      - run: echo ok\n'), 'permissions:\n  contents: write\n')

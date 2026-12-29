@@ -43,6 +43,7 @@ const FILE_STATUSES = new Set([
 	'changed',
 	'unchanged'
 ]);
+const ACTIONS_BOT = 'github-actions[bot]';
 const SHA = /^[0-9a-f]{40}$/u;
 const SHOWABLE = /^[A-Za-z0-9._/+-]{1,200}$/u;
 
@@ -405,6 +406,21 @@ export class GitHub {
 			changedFiles,
 			labels: labelNames
 		};
+	}
+
+	async releasePullBody(branch: string): Promise<string | undefined> {
+		const head = encodeURIComponent(`${this.repository.split('/')[0]}:${branch}`);
+		const { value } = await this.#lookup(`/repos/${this.repository}/pulls?state=open&head=${head}&per_page=${PAGE_SIZE}`);
+		if (!Array.isArray(value)) fail('GitHub API GET pulls returned an unexpected shape.');
+		const pull = value.filter(isRecord).find(
+			({ head, user }) =>
+				isRecord(head) &&
+				head.ref === branch &&
+				isRecord(head.repo) &&
+				head.repo.full_name === this.repository &&
+				parseAuthor(user)?.login === ACTIONS_BOT
+		);
+		return typeof pull?.body === 'string' ? pull.body : undefined;
 	}
 
 	async changedFiles(pullRequest: PullRequest): Promise<ChangedFile[]> {
