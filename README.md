@@ -15,6 +15,8 @@ One action, one `check` input per job. Pin it to a release commit.
 | `rendered-media` | A change to a rendered file has no before and after images in the body |
 | `fragment` | A `feat`, `fix` or breaking PR has no changelog fragment, or one over 90 characters |
 | `release-notes` | The changelog has no clean section for the release |
+| `next-version` | A pending file is not a fragment, or the requested version is not higher than the last one |
+| `release-pr-body` | The changelog has no section for the new version |
 | `verdict` | A required job did not succeed |
 | `workflow-lint` | A workflow fails actionlint, or a privileged job can run pull request code or text |
 
@@ -72,6 +74,83 @@ uvx --from towncrier==26.9.0 towncrier build --version <x.y.z> --yes
 ```
 
 Copy [`towncrier.toml`](towncrier.toml) for the heading `## {version} ({project_date})`.
+
+## Release pull request
+
+`release-pr.yml` keeps one pull request `chore(release): Release v<x.y.z>` current. It has the version bump and the folded changelog of everything on `main`. Your merge is the release approval and starts the release workflow of the repository.
+
+<details>
+<summary><strong>Workflow</strong></summary>
+
+```yaml
+name: Release PR
+on:
+  push:
+    branches: [main]
+    paths: [changelog.d/**, CHANGELOG.md, package.json, .github/workflows/release-pr.yml]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Replaces the computed version
+      dry-run:
+        type: boolean
+  pull_request:
+    paths: [.github/workflows/release-pr.yml]
+permissions:
+  contents: read
+jobs:
+  release-pr:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: stickerdaniel/pr-guardrails/.github/workflows/release-pr.yml@<commit-sha> # v1.5.0
+    with:
+      version: ${{ inputs.version }}
+      dry-run: ${{ github.event_name == 'pull_request' || inputs.dry-run == true }}
+      release-files: package.json
+      prepare: |
+        npm version "$VERSION" --no-git-tag-version
+        pipx run towncrier==26.9.0 build --version "$VERSION" --date "$RELEASE_DATE" --yes
+```
+
+</details>
+
+Turn on "Allow GitHub Actions to create and approve pull requests" in the Actions settings of the repository. The checks of the release pull request wait for "Approve workflows to run". They also start when a person closes and reopens it, and only this starts `pull_request_target` checks.
+
+<details>
+<summary><strong>Version</strong></summary>
+
+| Pending fragments | From 1.0.0 | Below 1.0.0 |
+| --- | --- | --- |
+| `breaking` | major | minor |
+| `feat` | minor | minor |
+| others | patch | patch |
+
+A run with `version` replaces the computed version, up or down. The release pull request keeps that version until you merge or close it, or run the workflow with another one.
+
+</details>
+
+<details>
+<summary><strong>Inputs</strong></summary>
+
+| Input | Effect |
+| --- | --- |
+| `prepare` | The shell command that writes the version files and folds the changelog. It gets `VERSION`, `RELEASE_DATE` and a read-only `GH_TOKEN`. |
+| `release-files` | The files `prepare` may change or delete, one path per line. |
+| `changelog` | The changelog file, `CHANGELOG.md` by default. `prepare` may change it. |
+| `fragment-directory` | The fragment directory, `changelog.d` by default. `prepare` may delete the fragments. |
+| `fragment-categories` | The same value as for the `fragment` check. |
+| `tag-prefix` | The text before the version in the tag, `v` by default. |
+| `branch` | The branch of the pull request, `release/next` by default. Give each package of a monorepo its own. |
+| `version` | Replaces the computed version. |
+| `first-version` | The version for a changelog without a released one. |
+| `dry-run` | `true` shows the version, the changed files and the body in the job summary. |
+
+</details>
+
+`prepare` runs with a read-only token. A second job has the write token and stops on every change outside these files. A run on another branch than the default one is always a dry run.
+
+In a repository with `check: workflow-lint`, add an exception with the event `pull_request` and both write permissions for the caller job.
 
 ## Release notes
 

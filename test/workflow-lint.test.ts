@@ -94,6 +94,14 @@ describe('workflow lint', () => {
 		expect((await lint(root)).errors).toEqual([]);
 	});
 
+	it('accepts cache-mode, which actionlint 1.7.12 does not know', async () => {
+		const jobs = `${readJob('      - run: echo ok\n')}    cache-mode: none\n`;
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, jobs, 'permissions:\n  contents: read\ncache-mode: read\n')
+		});
+		expect((await lint(root)).errors).toEqual([]);
+	});
+
 	it.each([
 		['a step tag', readJob('      - uses: actions/checkout@v4\n'), 'step 1 of job build uses a reference that is not a full commit SHA.'],
 		['a step branch', readJob('      - uses: actions/checkout@main\n'), 'step 1 of job build uses a reference that is not a full commit SHA.'],
@@ -138,6 +146,18 @@ describe('workflow lint', () => {
 	])('fails %s on a pull request event', async (_label, permissions, jobPermissions) => {
 		const root = workspace({ '.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n', jobPermissions), permissions) });
 		expect((await lint(root)).errors).toContain('.github/workflows/ci.yml: job build requests write permissions on a pull request event.');
+	});
+
+	it('passes only the write permissions of a reviewed exception on a pull request event', async () => {
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, readJob('      - run: echo ok\n', '    permissions:\n      contents: write\n      pull-requests: write\n'))
+		});
+		const exception = (permissions: Record<string, string>) =>
+			JSON.stringify([{ path: '.github/workflows/ci.yml', job: 'build', event: 'pull_request', permissions }]);
+		expect((await lint(root, exception({ contents: 'write', 'pull-requests': 'write' }))).errors).toEqual([]);
+		expect((await lint(root, exception({ contents: 'write' }))).errors).toEqual([
+			'.github/workflows/ci.yml: job build requests write permissions on a pull request event.'
+		]);
 	});
 
 	it('passes write permissions on a push-only workflow', async () => {

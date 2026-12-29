@@ -12,6 +12,7 @@ export const INVALID_WORKSPACE = 'GITHUB_WORKSPACE does not hold a readable chec
 
 const WORKFLOW_DIRECTORY = '.github/workflows';
 const PRIVILEGED_EVENTS = ['pull_request_target', 'workflow_run'] as const;
+const EXCEPTION_EVENTS = [...PRIVILEGED_EVENTS, 'pull_request'] as const;
 const PULL_REQUEST_EVENTS = new Set([
 	'pull_request',
 	'pull_request_review',
@@ -65,15 +66,16 @@ const UNREAD_PATH = /^(?:steps\[\d+\]\.)?(?:if|name)$|^steps\[\d+\]\.run$/u;
 const UNREAD_WORKFLOW_KEYS = new Set(['run-name', 'jobs']);
 const QUEUE_IGNORE =
 	'^unexpected.key."queue".for."concurrency".section[.].expected.one.of."cancel-in-progress",."group"$';
+const CACHE_MODE_IGNORE = '^unexpected.key."cache-mode".for."(workflow|job)".section[.]';
 const SELF_ACTION_IGNORE = '^specifying.action."[$]/[^"@]*".in.invalid.format.because.ref.is.missing[.]';
 const LOCAL_ACTION = /^[.$]\//u;
 
-type PrivilegedEvent = (typeof PRIVILEGED_EVENTS)[number];
+type ExceptionEvent = (typeof EXCEPTION_EVENTS)[number];
 
 export interface WorkflowException {
 	path: string;
 	job: string;
-	event: PrivilegedEvent;
+	event: ExceptionEvent;
 	permissions: ReadonlySet<string>;
 	checkout: boolean;
 }
@@ -116,7 +118,7 @@ export function parseExceptions(text: string): WorkflowException[] {
 			fail(INVALID_EXCEPTIONS);
 		}
 		const { path: file, job, event, permissions, checkout } = entry;
-		const privileged = PRIVILEGED_EVENTS.find((name) => name === event);
+		const excepted = EXCEPTION_EVENTS.find((name) => name === event);
 		if (
 			typeof file !== 'string' ||
 			!file.startsWith(`${WORKFLOW_DIRECTORY}/`) ||
@@ -124,7 +126,7 @@ export function parseExceptions(text: string): WorkflowException[] {
 			file.split('/').some((segment) => segment === '..' || segment === '.') ||
 			typeof job !== 'string' ||
 			!JOB_ID.test(job) ||
-			privileged === undefined ||
+			excepted === undefined ||
 			(checkout !== undefined && typeof checkout !== 'boolean') ||
 			(permissions !== undefined && !isRecord(permissions))
 		) {
@@ -137,7 +139,7 @@ export function parseExceptions(text: string): WorkflowException[] {
 		return {
 			path: file,
 			job,
-			event: privileged,
+			event: excepted,
 			permissions: new Set(scopes.map(([scope]) => scope)),
 			checkout: checkout ?? false
 		};
@@ -466,7 +468,7 @@ function checkJob(
 		(exception) =>
 			exception.path === location.file &&
 			exception.job === location.job &&
-			privileged.some((event) => event === exception.event)
+			triggers.includes(exception.event)
 	);
 	for (const exception of matching) used.add(exception);
 
@@ -483,9 +485,12 @@ function checkJob(
 		}
 	}
 
-	if (triggers.some((event) => PULL_REQUEST_EVENTS.has(event) && !PRIVILEGED_EVENTS.some((p) => p === event))) {
-		if (writes.length > 0) {
+	for (const event of triggers) {
+		if (!PULL_REQUEST_EVENTS.has(event) || PRIVILEGED_EVENTS.some((p) => p === event)) continue;
+		const exception = matching.find((candidate) => candidate.event === event);
+		if (writes.some((scope) => !exception?.permissions.has(scope))) {
 			scan.errors.push({ message: `${name} requests write permissions on a pull request event.` });
+			break;
 		}
 	}
 	for (const event of privileged) {
@@ -617,7 +622,7 @@ function runActionlint(actionlint: string, workspace: string, files: readonly st
 		writeFileSync(config, '');
 		const result = spawnSync(
 			actionlint,
-			['-config-file', config, '-ignore', QUEUE_IGNORE, '-ignore', SELF_ACTION_IGNORE, '-format', '{{json .}}', ...files],
+			['-config-file', config, '-ignore', QUEUE_IGNORE, '-ignore', CACHE_MODE_IGNORE, '-ignore', SELF_ACTION_IGNORE, '-format', '{{json .}}', ...files],
 			{
 				cwd: workspace,
 				encoding: 'utf8',

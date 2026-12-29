@@ -5,6 +5,7 @@ import { type GitHub, GuardrailError, type MergedPulls, isRecord } from './githu
 export const INVALID_VERSION = 'release-version must be a version such as 1.2.3 or 1.2.3-rc.1.';
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+const HEADING = /^## (?:(?<dated>\S+) \(.*\)|\[(?<bracketed>[^\]]+)\] - .*)$/u;
 const BULLET = /^[-*] /u;
 const CONTINUATION = /^\s+\S/u;
 const ATTRIBUTION = / \(\[#\d+\]\([^()\s]+\)(?:, \[#\d+\]\([^()\s]+\))*\)$/u;
@@ -36,6 +37,22 @@ function bullets(section: readonly string[]): string[] {
 	return found.map((bullet) => sentence(bullet).replace(ATTRIBUTION, ''));
 }
 
+export interface ChangelogSection {
+	version: string;
+	rows: string[];
+}
+
+export function changelogSections(changelog: string): ChangelogSection[] {
+	const rows = changelog.split(/\r?\n/u);
+	return rows.flatMap((row, index) => {
+		const groups = HEADING.exec(row)?.groups;
+		const version = groups?.dated ?? groups?.bracketed ?? '';
+		if (!VERSION.test(version)) return [];
+		const end = rows.findIndex((next, position) => position > index && next.startsWith('## '));
+		return [{ version, rows: rows.slice(index + 1, end === -1 ? undefined : end) }];
+	});
+}
+
 export function releaseNotes(input: ReleaseNotesInput): ReleaseNotes {
 	const { version, changelogPath, directory } = input;
 	const errors: string[] = [];
@@ -44,16 +61,12 @@ export function releaseNotes(input: ReleaseNotesInput): ReleaseNotes {
 			`${directory} still holds ${input.pending.join(', ')}. Run towncrier build --version ${version} and commit the folded changelog.`
 		);
 	}
-	const rows = input.changelog.split(/\r?\n/u);
-	const heading = `## ${version} (`;
-	const starts = rows.flatMap((row, index) => (row.startsWith(heading) && row.endsWith(')') ? [index] : []));
-	if (starts.length !== 1) {
-		errors.push(`${changelogPath} has ${starts.length} sections "${heading}<date>)"; a release needs exactly one.`);
+	const sections = changelogSections(input.changelog).filter((section) => section.version === version);
+	const section = sections[0]?.rows ?? [];
+	if (sections.length !== 1) {
+		errors.push(`${changelogPath} has ${sections.length} sections "## ${version} (<date>)"; a release needs exactly one.`);
 		return { valid: false, errors };
 	}
-	const start = (starts[0] ?? 0) + 1;
-	const end = rows.findIndex((row, index) => index >= start && row.startsWith('## '));
-	const section = rows.slice(start, end === -1 ? undefined : end);
 	const notes = section.join('\n').trim();
 	if (notes === '') errors.push(`The ${version} section of ${changelogPath} is empty.`);
 	for (const text of bullets(section)) {
