@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it } from 'vitest';
 import { INVALID_MODE, UNKNOWN_INPUT } from '../src/main';
 import { runAction } from './fixtures/github';
 

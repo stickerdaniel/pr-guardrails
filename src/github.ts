@@ -221,7 +221,7 @@ export class GitHub {
 
 	constructor(env: Environment, fetcher: Fetch) {
 		this.repository = repositoryName(env);
-		const token = env.GUARDRAILS_TOKEN ?? '';
+		const token = env.INPUT_TOKEN ?? '';
 		if (token === '') fail(MISSING_TOKEN);
 		this.#token = token;
 		this.#fetch = fetcher;

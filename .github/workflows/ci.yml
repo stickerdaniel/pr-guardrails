@@ -40,7 +40,8 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.13.1
+          node-version: 24.24.0
+          package-manager-cache: false
 
       - name: Install actionlint
         run: |
@@ -51,19 +52,19 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/actionlint"
           tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
-          echo "GUARDRAILS_ACTIONLINT=$RUNNER_TEMP/actionlint/actionlint" >> "$GITHUB_ENV"
+          echo "ACTIONLINT=$RUNNER_TEMP/actionlint/actionlint" >> "$GITHUB_ENV"
 
       - run: bun install --frozen-lockfile --ignore-scripts
 
       - run: bun run typecheck
 
-      - run: bun test
+      - run: bun run test
 
       - name: Require the committed bundle to match the source
         run: |
           set -euo pipefail
           bun run build
-          git diff --exit-code -- dist || { echo "::error::dist/guardrails.mjs is stale. Run bun run build and commit it."; exit 1; }
+          git diff --exit-code -- run || { echo "::error::run/index.mjs is stale. Run bun run build and commit it."; exit 1; }
 
       - name: Lint this repository's workflows with the built action
         uses: $/

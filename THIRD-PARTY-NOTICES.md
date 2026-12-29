@@ -4,7 +4,7 @@ PR Guardrails is licensed under the Apache License 2.0 in [`LICENSE`](LICENSE). 
 
 ## Bundled packages
 
-`dist/guardrails.mjs` bundles these packages.
+`run/index.mjs` bundles these packages.
 
 | Package | Version | Author | License | License text |
 | --- | --- | --- | --- | --- |

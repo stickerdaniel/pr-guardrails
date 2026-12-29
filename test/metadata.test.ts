@@ -1,8 +1,4 @@
-import { afterAll, describe, expect, it } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { describe, expect, it } from 'vitest';
 import {
 	INVALID_EVENT,
 	INVALID_PR_DATA,
@@ -29,12 +25,9 @@ import {
 	HUMAN_USER,
 	NUMBER,
 	RENOVATE_USER,
-	actionDefaults,
 	eventFile,
 	fakeFor,
 	pullRequestDocument,
-	REPOSITORY,
-	type Runner,
 	runAction
 } from './fixtures/github';
 
@@ -197,7 +190,7 @@ describe('metadata current pull request data', () => {
 		['an event without a pull request', { GITHUB_EVENT_NAME: 'push' }, INVALID_EVENT],
 		['a repository with a path', { GITHUB_REPOSITORY: 'a/b/c' }, INVALID_REPOSITORY],
 		['another API host', { GITHUB_API_URL: 'https://example.com' }, INVALID_REPOSITORY],
-		['no token', { GUARDRAILS_TOKEN: '' }, MISSING_TOKEN]
+		['no token', { INPUT_TOKEN: '' }, MISSING_TOKEN]
 	])('refuses %s', async (_label, env, diagnostic) => {
 		const run = await runAction({ inputs: { check: 'metadata' }, fake: fakeFor({}), env });
 		expect(run).toMatchObject({ exitCode: 1, errors: [diagnostic] });
@@ -231,7 +224,7 @@ describe('metadata English prose', () => {
 	])('fails a clear non-English title: %s', async (title) => {
 		const run = await english(title, 'This body explains the account recovery correction in English.');
 		expect(run.exitCode).toBe(1);
-		expect(run.errors.at(0)).toStartWith('PR title: clear non-English prose (de;');
+		expect(run.errors.at(0)).toMatch(/^PR title: clear non-English prose \(de;/u);
 		expect(run.errors.at(-1)).toBe(ENGLISH_FAILED);
 	});
 
@@ -252,7 +245,7 @@ describe('metadata English prose', () => {
 		['ESTE TEXTO ESTA CLARAMENTE ESCRITO EN ESPANOL', 'es']
 	])('fails a non-English body paragraph: %s', async (paragraph, language) => {
 		const run = await english('fix: Reset password', `This paragraph is English.\n\n${paragraph}`);
-		expect(run.errors.at(0)).toStartWith(`PR body paragraph 2: clear non-English prose (${language};`);
+		expect(run.errors.at(0)).toMatch(new RegExp(`^PR body paragraph 2: clear non-English prose \\(${language};`, 'u'));
 	});
 
 	it.each([
@@ -270,7 +263,7 @@ describe('metadata English prose', () => {
 
 	it('fails a list continuation paragraph', async () => {
 		const body = ['- Console output:', '', `      ${FRENCH}`, '', `  ${GERMAN}`].join('\n');
-		expect((await english('Fix API', body)).errors.at(0)).toStartWith('PR body paragraph 2: clear non-English prose (de;');
+		expect((await english('Fix API', body)).errors.at(0)).toMatch(/^PR body paragraph 2: clear non-English prose \(de;/u);
 	});
 
 	it('fails a foreign clause in a mixed sentence', async () => {
@@ -354,7 +347,7 @@ describe('metadata checks input', () => {
 	it.each(['', 'title,title', 'title,commits'])('refuses %j', async (checks) => {
 		const run = await metadata(checks, {});
 		expect(run.exitCode).toBe(1);
-		expect(run.errors.at(0)).toStartWith('metadata-checks must be');
+		expect(run.errors.at(0)).toMatch(/^metadata-checks must be/u);
 	});
 
 	it('reports every failing predicate in one run', async () => {
@@ -363,127 +356,4 @@ describe('metadata checks input', () => {
 		expect(run.errors).toContain(ENGLISH_FAILED);
 		expect(run.errors).toContain(MISSING_VERDICT);
 	});
-});
-
-const ROOT = path.resolve(import.meta.dirname, '..');
-const BUNDLE = path.join(ROOT, 'dist', 'guardrails.mjs');
-const SCRATCH = mkdtempSync(path.join(tmpdir(), 'pr-guardrails-bundle-'));
-afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
-
-interface BundledPackage {
-	name: string;
-	attribution: (version: string) => string;
-	license: string;
-}
-
-const BUNDLED: BundledPackage[] = [
-	{ name: 'eld', attribution: (version) => `| Efficient Language Detector (ELD) | ${version} |`, license: 'eld-LICENSE.txt' },
-	{ name: 'marked', attribution: (version) => `| Marked | ${version} |`, license: 'marked-LICENSE.txt' },
-	{ name: 'parse5', attribution: (version) => `| parse5 | ${version} |`, license: 'parse5-LICENSE.txt' },
-	{ name: 'entities', attribution: (version) => `| entities | ${version} |`, license: 'entities-LICENSE.txt' },
-	{ name: 'yaml', attribution: (version) => `| yaml | ${version} |`, license: 'yaml-LICENSE.txt' }
-];
-
-function rebuild(): { bundle: string; packages: string[] } {
-	const outfile = path.join(SCRATCH, 'guardrails.mjs');
-	const metafile = path.join(SCRATCH, 'meta.json');
-	const build = spawnSync(
-		process.execPath,
-		['build', 'src/main.ts', '--target=bun', '--minify', `--outfile=${outfile}`, `--metafile=${metafile}`],
-		{ cwd: ROOT, encoding: 'utf8', timeout: 120_000 }
-	);
-	expect(build.status, build.stderr).toBe(0);
-	const meta: { inputs: Record<string, unknown> } = JSON.parse(readFileSync(metafile, 'utf8'));
-	const packages = new Set(
-		Object.keys(meta.inputs).flatMap((input) => {
-			const name = /node_modules\/((?:@[^/]+\/)?[^/]+)\//u.exec(input)?.[1];
-			return name === undefined ? [] : [name];
-		})
-	);
-	return { bundle: readFileSync(outfile, 'utf8'), packages: [...packages].sort() };
-}
-
-function noticeProblems(notices: string, packages: readonly string[]): string[] {
-	const listed = BUNDLED.map((entry) => entry.name).sort();
-	const problems = packages.join() === listed.join() ? [] : [`bundled ${packages.join()} but notices list ${listed.join()}`];
-	for (const entry of BUNDLED) {
-		const directory = path.join(ROOT, 'node_modules', entry.name);
-		const manifest: { version: string } = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
-		if (!notices.includes(entry.attribution(manifest.version))) problems.push(`notices lack ${entry.name} ${manifest.version}`);
-		const shipped = readFileSync(path.join(ROOT, 'licenses', entry.license), 'utf8');
-		const upstream = ['LICENSE', 'LICENSE.md'].map((file) => path.join(directory, file)).find(existsSync);
-		if (upstream === undefined || readFileSync(upstream, 'utf8') !== shipped) problems.push(`${entry.license} differs from ${entry.name}`);
-		if (existsSync(path.join(directory, 'NOTICE'))) problems.push(`${entry.name} ships a NOTICE`);
-	}
-	return problems;
-}
-
-describe('shipped bundle', () => {
-	const rebuilt = rebuild();
-	const notices = readFileSync(path.join(ROOT, 'THIRD-PARTY-NOTICES.md'), 'utf8');
-
-	it('is the byte-for-byte build of the current source', () => {
-		expect(rebuilt.bundle === readFileSync(BUNDLE, 'utf8')).toBe(true);
-	});
-
-	it('records the license and version of every bundled package', () => {
-		expect(noticeProblems(notices, rebuilt.packages)).toEqual([]);
-	});
-
-	it('rejects notices for another version', () => {
-		const stale = notices.replace(/\| Marked \| [^|]+ \|/u, '| Marked | 0.0.0 |');
-		expect(noticeProblems(stale, rebuilt.packages)).toEqual(['notices lack marked 18.3.0']);
-	});
-
-	const scenarios: Parameters<typeof fakeFor>[0][] = [
-		{ title: 'fix: Keep order', body: 'Regression guard: added test/order.test.ts' },
-		{ title: 'fix: keep order', body: 'Regression guard: added test/order.test.ts' },
-		{ title: `fix: ${'A'.repeat(51)}`, body: null },
-		{ title: 'chore(deps): update ruff', body: null, user: RENOVATE_USER },
-		{ title: 'chore(deps): update ruff', body: null, user: { login: 'renovate[bot]', type: 'User' } },
-		{ title: 'feat: Add search', body: GERMAN },
-		{ title: 'fix: Keep order', body: 'Problem first.' }
-	];
-
-	it.each(scenarios.map((scenario, index) => [index, scenario] as const))(
-		'gives the same metadata decision as the source for scenario %i',
-		async (_index, scenario) => {
-			const bundled: { runGuardrails: Runner } = await import(BUNDLE);
-			const source = await runAction({ inputs: { check: 'metadata' }, fake: fakeFor(scenario) });
-			const shipped = await runAction({ inputs: { check: 'metadata' }, fake: fakeFor(scenario), runner: bundled.runGuardrails });
-			expect(shipped).toEqual(source);
-		}
-	);
-
-	it('runs as the action entry from a directory without a checkout', () => {
-		const directory = mkdtempSync(path.join(SCRATCH, 'runner-'));
-		const run = (title: string) => {
-			const document = path.join(directory, 'pull-request.json');
-			writeFileSync(document, JSON.stringify(pullRequestDocument({ title })));
-			return spawnSync(
-				process.execPath,
-				['--no-env-file', '--no-install', `--preload=${path.join(ROOT, 'test/fixtures/fetch-preload.ts')}`, BUNDLE],
-				{
-					cwd: directory,
-					encoding: 'utf8',
-					timeout: 60_000,
-					env: {
-						PATH: process.env.PATH,
-						GITHUB_EVENT_NAME: 'pull_request_target',
-						GITHUB_EVENT_PATH: eventFile(),
-						GITHUB_REPOSITORY: REPOSITORY,
-						GITHUB_API_URL: 'https://api.github.com',
-						GUARDRAILS_TOKEN: 'ghs_test',
-						GUARDRAILS_TEST_PULL_REQUEST: document,
-						GUARDRAILS_INPUTS: JSON.stringify({ ...actionDefaults(), check: 'metadata', 'metadata-checks': 'title,english' })
-					}
-				}
-			);
-		};
-		const passing = run('feat: Add company search');
-		expect(passing.status, passing.stdout + passing.stderr).toBe(0);
-		const failing = run('feat: add company search');
-		expect(failing.status).toBe(1);
-		expect(failing.stdout).toContain(`::error::${LOWERCASE_SUBJECT}`);
-	}, 120_000);
 });

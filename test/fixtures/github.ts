@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
 import type { Fetch } from '../../src/github';
-import type { Runtime } from '../../src/main';
+import { runGuardrails } from '../../src/main';
 
 export const REPOSITORY = 'stickerdaniel/linkedin-mcp-server';
 export const NUMBER = 1562;
@@ -198,7 +198,6 @@ export function actionDefaults(): Record<string, string> {
 }
 
 const EVENTS = mkdtempSync(path.join(tmpdir(), 'pr-guardrails-events-'));
-process.on('exit', () => rmSync(EVENTS, { recursive: true, force: true }));
 let eventCount = 0;
 
 export function eventFile(number = NUMBER, stale: { title?: string; body?: string | null } = {}): string {
@@ -226,29 +225,24 @@ export interface ActionRun {
 	errors: string[];
 }
 
-export type Runner = (runtime: Runtime) => Promise<number>;
-
 export interface RunOptions {
 	inputs: Record<string, string>;
 	fake?: FakeGitHub;
 	env?: Record<string, string>;
 	eventPath?: string;
-	runner?: Runner;
 }
 
 export async function runAction(options: RunOptions): Promise<ActionRun> {
-	const { runGuardrails } = await import('../../src/main');
-	const runner = options.runner ?? runGuardrails;
 	const lines: string[] = [];
 	const fake = options.fake ?? new FakeGitHub({ pullRequest: pullRequestDocument(), filePages: [[]], labels: [] });
-	const exitCode = await runner({
+	const exitCode = await runGuardrails({
 		env: {
 			GITHUB_EVENT_NAME: 'pull_request_target',
 			GITHUB_EVENT_PATH: options.eventPath ?? eventFile(),
 			GITHUB_REPOSITORY: REPOSITORY,
 			GITHUB_API_URL: 'https://api.github.com',
-			GUARDRAILS_TOKEN: 'ghs_test',
-			GUARDRAILS_INPUTS: JSON.stringify({ ...actionDefaults(), ...options.inputs }),
+			INPUT_TOKEN: 'ghs_test',
+			INPUT_INPUTS: JSON.stringify({ ...actionDefaults(), ...options.inputs }),
 			...options.env
 		},
 		fetch: fake.fetch,

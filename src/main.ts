@@ -65,7 +65,7 @@ const errors = (messages: readonly string[], notes: string[] = []): Outcome => (
 function parseInputs(env: Environment): Inputs {
 	let value: unknown;
 	try {
-		value = JSON.parse(env.GUARDRAILS_INPUTS ?? '');
+		value = JSON.parse(env.INPUT_INPUTS ?? '');
 	} catch {
 		throw new GuardrailError(INVALID_INPUTS);
 	}
@@ -182,7 +182,7 @@ function verdict(inputs: Inputs): Outcome {
 
 function workflowLint(inputs: Inputs, runtime: Runtime): Outcome {
 	const exceptions = parseExceptions(inputs['workflow-exceptions']);
-	const actionlint = runtime.env.GUARDRAILS_ACTIONLINT ?? '';
+	const actionlint = runtime.env.INPUT_ACTIONLINT ?? '';
 	if (actionlint === '') throw new GuardrailError(MISSING_ACTIONLINT);
 	const workspace = runtime.env.GITHUB_WORKSPACE ?? '';
 	const found = lintWorkflows({ workspace, actionlint, exceptions });
@@ -215,10 +215,4 @@ export async function runGuardrails(runtime: Runtime): Promise<number> {
 	for (const note of result.notes) runtime.print(note);
 	for (const annotation of result.errors) runtime.print(errorCommand(annotation));
 	return result.errors.length === 0 ? 0 : 1;
-}
-
-if (import.meta.main) {
-	process.exit(
-		await runGuardrails({ env: process.env, fetch, print: (line) => console.log(line) })
-	);
 }

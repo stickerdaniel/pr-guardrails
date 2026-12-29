@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it, setSystemTime } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,12 @@ const { isScheduledNow } = await import(path.join(RENOVATE, 'workers/repository/
 const { applyPackageRules } = await import(path.join(RENOVATE, 'util/package-rules/index.js'));
 
 GlobalConfig.set({ localDir: LOCAL });
-afterEach(() => setSystemTime());
+afterEach(() => vi.useRealTimers());
+
+function at(time: string): void {
+	vi.useFakeTimers({ toFake: ['Date'], now: new Date(time) });
+}
+
 afterAll(() => rmSync(LOCAL, { recursive: true, force: true }));
 
 const CONSUMER_CONFIG = `{\n\t"$schema": "https://docs.renovatebot.com/renovate-schema.json",\n\t"extends": ["config:best-practices", "github>stickerdaniel/pr-guardrails#${OLD_SHA}"],\n\t"description": "pr-guardrails v1.0.0"\n}\n`;
@@ -48,14 +53,14 @@ describe('Renovate preset', () => {
 	}, 120_000);
 
 	it('schedules regular updates before 06:00 on Monday', () => {
-		setSystemTime(new Date('2026-11-30T05:30:00Z'));
+		at('2026-11-30T05:30:00Z');
 		expect(isScheduledNow({ ...PRESET, timezone: 'UTC' })).toBe(true);
-		setSystemTime(new Date('2026-12-01T10:00:00Z'));
+		at('2026-12-01T10:00:00Z');
 		expect(isScheduledNow({ ...PRESET, timezone: 'UTC' })).toBe(false);
 	});
 
 	it('schedules GitHub advisory updates at all hours with the security label', () => {
-		setSystemTime(new Date('2026-12-01T10:00:00Z'));
+		at('2026-12-01T10:00:00Z');
 		const advisory = { ...PRESET, ...PRESET.vulnerabilityAlerts, timezone: 'UTC' };
 		expect(isScheduledNow(advisory)).toBe(true);
 		expect(advisory).toMatchObject({ enabled: true, labels: ['security'], updateNotScheduled: true });
