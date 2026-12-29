@@ -267,7 +267,7 @@ function repository(): string {
 
 const PREPARE = "sed -i s/0.6.0/0.7.0/ package.json && printf 'new\\n' >> CHANGELOG.md && git rm -q changelog.d/1.fix.md changelog.d/2.feat.md highlights.md";
 
-function handOver(prepare: string, options: { version?: string; tamper?: (directory: string) => void } = {}) {
+function handOver(prepare: string, options: { version?: string; body?: string; tamper?: (directory: string) => void } = {}) {
 	const root = repository();
 	const temp = mkdtempSync(path.join(SCRATCH, 'temp-'));
 	const output = path.join(temp, 'output');
@@ -275,16 +275,18 @@ function handOver(prepare: string, options: { version?: string; tamper?: (direct
 		RUNNER_TEMP: temp,
 		GITHUB_OUTPUT: output,
 		GITHUB_STEP_SUMMARY: path.join(temp, 'step-summary.md'),
-		GITHUB_SHA: sh(root, 'git rev-parse HEAD').stdout.trim(),
+		COMMIT: sh(root, 'git rev-parse HEAD').stdout.trim(),
+		GITHUB_REF_NAME: 'main',
 		BRANCH: 'release/next',
 		VERSION: options.version ?? '0.7.0'
 	};
 	const prepared = sh(root, `${prepare}\n`);
 	expect(prepared.status, prepared.stderr).toBe(0);
+	writeFileSync(path.join(temp, 'body.md'), options.body ?? '');
 	const written = sh(root, script('prepare', 'Write the patch'), environment);
 	expect(written.status, written.stderr).toBe(0);
 	const checkout = path.join(temp, 'checkout');
-	expect(sh(root, `git clone -q . ${checkout}`).status).toBe(0);
+	expect(sh(root, `git clone -q . ${checkout} && git -C ${checkout} checkout -q --detach`).status).toBe(0);
 	options.tamper?.(path.join(temp, 'release-pr'));
 	const applied = sh(checkout, script('update', 'Apply the patch'), {
 		...environment,
@@ -294,14 +296,15 @@ function handOver(prepare: string, options: { version?: string; tamper?: (direct
 		RELEASE_FILES: '  package.json\n\nhighlights.md  \n'
 	});
 	const status = sh(checkout, 'git diff --cached --name-status').stdout.trim().split('\n');
-	return { status: applied.status, output: applied.stdout, staged: status, summary: readFileSync(environment.GITHUB_STEP_SUMMARY, 'utf8') };
+	const branch = sh(checkout, 'git branch --show-current').stdout.trim();
+	return { status: applied.status, output: applied.stdout, staged: status, branch, summary: readFileSync(environment.GITHUB_STEP_SUMMARY, 'utf8') };
 }
 
 describe('patch from the prepare job', () => {
 	it('stages version files, the changelog and deleted fragments', () => {
 		const run = handOver(PREPARE);
 		const files = ['M\tCHANGELOG.md', 'D\tchangelog.d/1.fix.md', 'D\tchangelog.d/2.feat.md', 'D\thighlights.md', 'M\tpackage.json'];
-		expect([run.status, run.output, run.staged]).toEqual([0, '', files]);
+		expect([run.status, run.output, run.staged, run.branch]).toEqual([0, '', files, 'main']);
 		expect(run.summary).toContain(files.join('\n'));
 	});
 
@@ -328,6 +331,19 @@ describe('patch from the prepare job', () => {
 	it('refuses an artifact that changed after the prepare job', () => {
 		const run = handOver(PREPARE, { tamper: (directory) => writeFileSync(path.join(directory, 'body.md'), 'other') });
 		expect([run.status, run.output]).toEqual([1, '::error::The artifact is not the one the prepare job recorded.\n']);
+	});
+
+	it.each([
+		['a login', 'Hey @someone, look.'],
+		['a login on its own line', 'Text.\n@someone'],
+		['an encoded sign', 'Hey &#64;someone, look.']
+	])('refuses a pull request text with %s', (_label, text) => {
+		expect(handOver(PREPARE, { body: text }).output).toBe('::error::The pull request text would mention an account.\n');
+	});
+
+	it('takes the text that the body check wrote', async () => {
+		const { text } = await body('- Say `@latest` or [@someone](https://github.com/someone), mail a@example.com. ([#1](https://github.com/o/r/pull/1) by @someone)');
+		expect(handOver(PREPARE, { body: text }).status).toBe(0);
 	});
 
 	it('refuses a symlink in the artifact', () => {

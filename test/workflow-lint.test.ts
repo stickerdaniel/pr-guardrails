@@ -94,6 +94,14 @@ describe('workflow lint', () => {
 		expect((await lint(root)).errors).toEqual([]);
 	});
 
+	it('accepts cache-mode, which actionlint 1.7.12 does not know', async () => {
+		const jobs = `${readJob('      - run: echo ok\n')}    cache-mode: none\n`;
+		const root = workspace({
+			'.github/workflows/ci.yml': workflow(PR, jobs, 'permissions:\n  contents: read\ncache-mode: read\n')
+		});
+		expect((await lint(root)).errors).toEqual([]);
+	});
+
 	it.each([
 		['a step tag', readJob('      - uses: actions/checkout@v4\n'), 'step 1 of job build uses a reference that is not a full commit SHA.'],
 		['a step branch', readJob('      - uses: actions/checkout@main\n'), 'step 1 of job build uses a reference that is not a full commit SHA.'],

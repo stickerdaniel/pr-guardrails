@@ -60,6 +60,8 @@ on:
 permissions:
   contents: read
 
+cache-mode: none
+
 concurrency:
   group: release-pr-${{ inputs.branch }}
   cancel-in-progress: false
@@ -74,12 +76,16 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
       version: ${{ steps.next.outputs.version }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha256: ${{ steps.patch.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The ref makes a rerun of an old run start from the newest commit.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Choose the version
@@ -123,6 +129,7 @@ jobs:
         id: patch
         env:
           BRANCH: ${{ inputs.branch }}
+          COMMIT: ${{ steps.checkout.outputs.commit }}
           VERSION: ${{ steps.next.outputs.version }}
         run: |
           set -euo pipefail
@@ -131,14 +138,14 @@ jobs:
           touch "$RUNNER_TEMP/body.md"
           cp "$RUNNER_TEMP/body.md" "$directory/body.md"
           git add --all
-          git diff --cached --binary --no-renames "$GITHUB_SHA" > "$directory/release.patch"
+          git diff --cached --binary --no-renames "$COMMIT" > "$directory/release.patch"
           echo "sha256=$(cat "$directory/release.patch" "$directory/body.md" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "name=release-pr-${BRANCH//\//-}" >> "$GITHUB_OUTPUT"
           {
             echo "## ${VERSION:-No release}"
             echo
             echo '```'
-            git diff --cached --name-status --no-renames "$GITHUB_SHA"
+            git diff --cached --name-status --no-renames "$COMMIT"
             echo '```'
             echo
             cat "$directory/body.md"
@@ -169,6 +176,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -186,11 +194,14 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
+          git switch --quiet --force-create "$GITHUB_REF_NAME"
 
           patch="$RUNNER_TEMP/release-pr/release.patch"
           body="$RUNNER_TEMP/release-pr/body.md"
           [[ -f "$patch" && ! -L "$patch" && -f "$body" && ! -L "$body" ]] || fail "The artifact must hold release.patch and body.md."
           [ "$(cat "$patch" "$body" | sha256sum | cut -d' ' -f1)" = "$SHA256" ] || fail "The artifact is not the one the prepare job recorded."
+          mentions="$(grep -aciP '(?<![A-Za-z0-9])@(?!&#8203;)|&(#0*64|#x0*40|commat);?' "$body" || [ $? -eq 1 ])"
+          [ "$mentions" = 0 ] || fail "The pull request text would mention an account."
           git apply --index --allow-empty "$patch"
           [ -s "$patch" ] || { echo "Nothing to release."; exit 0; }
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "The prepare job reported no stable version."

@@ -66,6 +66,7 @@ const UNREAD_PATH = /^(?:steps\[\d+\]\.)?(?:if|name)$|^steps\[\d+\]\.run$/u;
 const UNREAD_WORKFLOW_KEYS = new Set(['run-name', 'jobs']);
 const QUEUE_IGNORE =
 	'^unexpected.key."queue".for."concurrency".section[.].expected.one.of."cancel-in-progress",."group"$';
+const CACHE_MODE_IGNORE = '^unexpected.key."cache-mode".for."(workflow|job)".section[.]';
 const SELF_ACTION_IGNORE = '^specifying.action."[$]/[^"@]*".in.invalid.format.because.ref.is.missing[.]';
 const LOCAL_ACTION = /^[.$]\//u;
 
@@ -621,7 +622,7 @@ function runActionlint(actionlint: string, workspace: string, files: readonly st
 		writeFileSync(config, '');
 		const result = spawnSync(
 			actionlint,
-			['-config-file', config, '-ignore', QUEUE_IGNORE, '-ignore', SELF_ACTION_IGNORE, '-format', '{{json .}}', ...files],
+			['-config-file', config, '-ignore', QUEUE_IGNORE, '-ignore', CACHE_MODE_IGNORE, '-ignore', SELF_ACTION_IGNORE, '-format', '{{json .}}', ...files],
 			{
 				cwd: workspace,
 				encoding: 'utf8',
