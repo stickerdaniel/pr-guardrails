@@ -76,6 +76,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      attempt: ${{ github.run_attempt }}
       commit: ${{ steps.checkout.outputs.commit }}
       version: ${{ steps.next.outputs.version }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
@@ -186,6 +187,7 @@ jobs:
 
       - name: Apply the patch
         env:
+          ATTEMPT: ${{ needs.prepare.outputs.attempt }}
           SHA256: ${{ needs.prepare.outputs.sha256 }}
           VERSION: ${{ needs.prepare.outputs.version }}
           CHANGELOG: ${{ inputs.changelog }}
@@ -194,6 +196,7 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
+          [ "$ATTEMPT" = "$GITHUB_RUN_ATTEMPT" ] || fail 'This attempt has the release of an earlier one. Use "Re-run all jobs".'
           git switch --quiet --force-create "$GITHUB_REF_NAME"
           git update-ref "refs/remotes/origin/$GITHUB_REF_NAME" HEAD
 

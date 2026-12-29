@@ -267,12 +267,14 @@ function repository(): string {
 
 const PREPARE = "sed -i s/0.6.0/0.7.0/ package.json && printf 'new\\n' >> CHANGELOG.md && git rm -q changelog.d/1.fix.md changelog.d/2.feat.md highlights.md";
 
-function handOver(prepare: string, options: { version?: string; body?: string; tamper?: (directory: string) => void } = {}) {
+function handOver(prepare: string, options: { version?: string; body?: string; attempt?: string; tamper?: (directory: string) => void } = {}) {
 	const root = repository();
 	const temp = mkdtempSync(path.join(SCRATCH, 'temp-'));
 	const output = path.join(temp, 'output');
 	const environment = {
 		RUNNER_TEMP: temp,
+		GITHUB_RUN_ATTEMPT: '2',
+		ATTEMPT: options.attempt ?? '2',
 		GITHUB_OUTPUT: output,
 		GITHUB_STEP_SUMMARY: path.join(temp, 'step-summary.md'),
 		COMMIT: sh(root, 'git rev-parse HEAD').stdout.trim(),
@@ -348,6 +350,12 @@ describe('patch from the prepare job', () => {
 	it('takes the text that the body check wrote', async () => {
 		const { text } = await body('- Say `@latest` or [@someone](https://github.com/someone), mail a@example.com. ([#1](https://github.com/o/r/pull/1) by @someone)');
 		expect(handOver(PREPARE, { body: text }).status).toBe(0);
+	});
+
+	it('refuses the result of an earlier attempt', () => {
+		expect(handOver(PREPARE, { attempt: '1' }).output).toBe(
+			'::error::This attempt has the release of an earlier one. Use "Re-run all jobs".\n'
+		);
 	});
 
 	it('refuses a symlink in the artifact', () => {
