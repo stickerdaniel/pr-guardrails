@@ -1,0 +1,24 @@
+name: GitHub release (moved)
+
+on:
+  workflow_call:
+    inputs:
+      tag: { required: false, type: string }
+      commit: { required: false, type: string }
+      mode: { required: false, type: string }
+      notes-artifact-id: { required: false, type: string }
+      notes-sha256: { required: false, type: string }
+      latest: { required: false, type: string }
+      prerelease: { required: false, type: boolean }
+
+permissions: {}
+
+jobs:
+  moved:
+    name: Name the new address
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "::error::github-release.yml moved to stickerdaniel/release-captain. Call stickerdaniel/release-captain/.github/workflows/github-release.yml instead."
+          exit 1
