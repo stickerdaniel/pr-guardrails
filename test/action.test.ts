@@ -41,6 +41,7 @@ describe('the action as GitHub starts it', () => {
 			routes: { [PULL]: pullRequestDocument({ title: 'feat: Add search' }), [`GET ${LABELS}`]: [], [`POST ${LABELS}`]: [] }
 		});
 		expect(run).toMatchObject({ status: 0, stdout: 'The title derives the enhancement label.\nAdded 1 and removed 0 label(s).\n' });
+		expect(run.answered).toEqual([PULL, `GET ${LABELS}`, `POST ${LABELS}`]);
 	});
 
 	it('reads the changed files with the job token', () => {

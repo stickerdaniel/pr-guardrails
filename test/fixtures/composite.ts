@@ -1,6 +1,6 @@
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { REPOSITORY, actionDefaults, eventFile } from './github';
@@ -11,7 +11,6 @@ export const JOB_TOKEN = 'ghs_job';
 
 interface Step {
 	uses?: string;
-	if?: string;
 	with?: Record<string, string>;
 }
 
@@ -45,6 +44,7 @@ export interface CompositeRun {
 	stdout: string;
 	stderr: string;
 	passed: Record<string, string>;
+	answered: string[];
 }
 
 export function runComposite(options: {
@@ -57,6 +57,8 @@ export function runComposite(options: {
 	const steps = (manifest(ROOT).runs.steps ?? []).filter((step) => step.uses?.startsWith('$/'));
 	const [step] = steps;
 	if (step?.uses === undefined || steps.length !== 1) throw new TypeError('action.yml needs one step that calls a nested action');
+	const extra = Object.keys(step).filter((key) => !['name', 'uses', 'with'].includes(key));
+	if (extra.length > 0) throw new TypeError(`the check step must always run and must not set ${extra.join(', ')}`);
 	const nested = path.join(ROOT, step.uses.slice(2));
 	const { inputs: declared, runs } = manifest(nested);
 	if (!/^node\d+$/u.test(runs.using) || runs.main === undefined) throw new TypeError('the nested action needs a Node entry');
@@ -84,5 +86,6 @@ export function runComposite(options: {
 			...Object.fromEntries(Object.entries(passed).map(([name, value]) => [`INPUT_${name.toUpperCase()}`, value]))
 		}
 	});
-	return { status, stdout, stderr, passed };
+	const answered = existsSync(`${routes}.answered`) ? readFileSync(`${routes}.answered`, 'utf8').trim().split('\n') : [];
+	return { status, stdout, stderr, passed, answered };
 }
