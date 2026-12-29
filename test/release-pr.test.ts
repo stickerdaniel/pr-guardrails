@@ -286,7 +286,11 @@ function handOver(prepare: string, options: { version?: string; body?: string; t
 	const written = sh(root, script('prepare', 'Write the patch'), environment);
 	expect(written.status, written.stderr).toBe(0);
 	const checkout = path.join(temp, 'checkout');
-	expect(sh(root, `git clone -q . ${checkout} && git -C ${checkout} checkout -q --detach`).status).toBe(0);
+	const cloned = sh(
+		root,
+		`git init -q -b main ${checkout} && cd ${checkout} && git remote add origin ${root} && git fetch -q --depth=1 origin ${environment.COMMIT} && git checkout -q --detach FETCH_HEAD`
+	);
+	expect(cloned.status, cloned.stderr).toBe(0);
 	options.tamper?.(path.join(temp, 'release-pr'));
 	const applied = sh(checkout, script('update', 'Apply the patch'), {
 		...environment,
@@ -296,15 +300,15 @@ function handOver(prepare: string, options: { version?: string; body?: string; t
 		RELEASE_FILES: '  package.json\n\nhighlights.md  \n'
 	});
 	const status = sh(checkout, 'git diff --cached --name-status').stdout.trim().split('\n');
-	const branch = sh(checkout, 'git branch --show-current').stdout.trim();
-	return { status: applied.status, output: applied.stdout, staged: status, branch, summary: readFileSync(environment.GITHUB_STEP_SUMMARY, 'utf8') };
+	const branch = sh(checkout, 'git rev-parse --abbrev-ref HEAD && git rev-parse origin/main').stdout.trim().split('\n');
+	return { status: applied.status, output: applied.stdout, staged: status, branch, commit: environment.COMMIT, summary: readFileSync(environment.GITHUB_STEP_SUMMARY, 'utf8') };
 }
 
 describe('patch from the prepare job', () => {
 	it('stages version files, the changelog and deleted fragments', () => {
 		const run = handOver(PREPARE);
 		const files = ['M\tCHANGELOG.md', 'D\tchangelog.d/1.fix.md', 'D\tchangelog.d/2.feat.md', 'D\thighlights.md', 'M\tpackage.json'];
-		expect([run.status, run.output, run.staged, run.branch]).toEqual([0, '', files, 'main']);
+		expect([run.status, run.output, run.staged, run.branch]).toEqual([0, '', files, ['main', run.commit]]);
 		expect(run.summary).toContain(files.join('\n'));
 	});
 
