@@ -65,105 +65,16 @@ jobs:
           bun run build
           git diff --exit-code -- dist || { echo "::error::dist/guardrails.mjs is stale. Run bun run build and commit it."; exit 1; }
 
-      - name: Check folded release notes with the built action
-        uses: $/
-        with:
-          check: release-notes
-          release-version: 0.9.0
-          changelog: test/fixtures/release/CHANGELOG.md
-          fragment-directory: test/fixtures/release/changelog.d
-          notes-file: ${{ runner.temp }}/notes.md
-
-      - name: Require the 0.9.0 section in the written notes
-        run: grep -q 'Keep release notes scoped to the new version' "$RUNNER_TEMP/notes.md"
-
       - name: Lint this repository's workflows with the built action
         uses: $/
         with:
           check: workflow-lint
-
-  release-notes-token:
-    name: release-notes with the job token
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      notes-artifact-id: ${{ steps.compose.outputs.notes-artifact-id }}
-      notes-sha256: ${{ steps.compose.outputs.notes-sha256 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check out v1.2.0 as the fixture workspace
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: v1.2.0
-          path: fixture
-          persist-credentials: false
-
-      - name: Compose the v1.2.0 notes with the built action
-        id: compose
-        uses: $/
-        with:
-          check: release-notes
-          release-version: 1.2.0
-          release-tag: v1.2.0
-          previous-tag: auto
-          changelog: fixture/CHANGELOG.md
-          fragment-directory: fixture/changelog.d
-          notes-file: ${{ runner.temp }}/composed.md
-          notes-artifact: ci-release-notes
-
-      - name: Require the witness digest to match the composed notes
-        env:
-          NOTES_SHA256: ${{ steps.compose.outputs.notes-sha256 }}
-        run: |
-          set -euo pipefail
-          [ "$(sha256sum "$RUNNER_TEMP/composed.md" | cut -d' ' -f1)" = "$NOTES_SHA256" ]
-
-      - name: Require the credit and the v1.1.0 compare link
-        run: |
-          set -euo pipefail
-          cat "$RUNNER_TEMP/composed.md"
-          grep -qF '[#4](https://github.com/stickerdaniel/pr-guardrails/pull/4) by @stickerdaniel' "$RUNNER_TEMP/composed.md"
-          [ "$(tail -n 1 "$RUNNER_TEMP/composed.md")" = '**Full Changelog**: https://github.com/stickerdaniel/pr-guardrails/compare/v1.1.0...v1.2.0' ]
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-
-      - run: bun install --frozen-lockfile --ignore-scripts
-
-      - name: Compose at the v1.2.0 commit and search with the job token
-        env:
-          GUARDRAILS_TOKEN: ${{ github.token }}
-        run: bun test/token-gate.ts fixture
-
-  release-notes-witness:
-    name: release-notes witness in a later job
-    needs: release-notes-token
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - name: Require an artifact id from the composing job
-        env:
-          NOTES_ARTIFACT_ID: ${{ needs.release-notes-token.outputs.notes-artifact-id }}
-        run: '[[ "$NOTES_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.release-notes-token.outputs.notes-artifact-id }}
-          path: ${{ runner.temp }}/witness
-
-      - name: Require the witness to hold the composed notes
-        env:
-          NOTES_SHA256: ${{ needs.release-notes-token.outputs.notes-sha256 }}
-        run: |
-          set -euo pipefail
-          ls -A "$RUNNER_TEMP/witness"
-          [ "$(ls -A "$RUNNER_TEMP/witness")" = notes.md ]
-          [ "$(sha256sum "$RUNNER_TEMP/witness/notes.md" | cut -d' ' -f1)" = "$NOTES_SHA256" ]
+          workflow-exceptions: |
+            [
+              {
+                "path": ".github/workflows/release-pr.yml",
+                "job": "release-pr",
+                "event": "pull_request",
+                "permissions": { "contents": "write", "pull-requests": "write" }
+              }
+            ]

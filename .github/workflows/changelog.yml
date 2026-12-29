@@ -18,7 +18,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check the changelog fragment with the built action
-        uses: $/
+      - uses: stickerdaniel/release-captain@RELEASE_CAPTAIN_SHA # v1.0.0
         with:
           check: fragment
