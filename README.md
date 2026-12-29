@@ -17,6 +17,7 @@ One action, one `check` input per job. Pin it to a release commit.
 | `release-notes` | The changelog has no clean section for the release |
 | `next-version` | A pending file is not a fragment, or the requested version is not higher than the last one |
 | `release-pr-body` | The changelog has no section for the new version |
+| `release-comment` | The release is missing or over 7 days old, more than 50 comments are due, or a comment could not be posted |
 | `verdict` | A required job did not succeed |
 | `workflow-lint` | A workflow fails actionlint, or a privileged job can run pull request code or text |
 
@@ -273,6 +274,48 @@ A workflow that runs on a pushed tag uses `verify` mode, so the job never create
 </details>
 
 The job fails when the tag names another commit, when the notes differ from the recorded digest, or when a draft release for the tag exists. An existing published release stays unchanged, with a warning when its body differs. When only the release fails, rerun the failed jobs of the original run; a new run skips a published version. A ruleset that blocks tag updates and deletion guarantees that the tag still names the commit after the release.
+
+## Release comments
+
+`release-comment.yml` writes one comment on each merged pull request of another person that the changelog section of the release credits, by a link in parentheses at the end of an entry:
+
+```text
+Hey @<login>, your change is live in [<tag>](<release URL>). Thanks for contributing to <project>!
+```
+
+<details>
+<summary><strong>Workflow</strong></summary>
+
+```yaml
+  release-comment:
+    needs: [pack, github-release]
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: stickerdaniel/pr-guardrails/.github/workflows/release-comment.yml@<commit-sha> # v1.5.0
+    with:
+      tag: v${{ needs.pack.outputs.version }}
+      version: ${{ needs.pack.outputs.version }}
+      project: My project
+```
+
+</details>
+
+<details>
+<summary><strong>Inputs</strong></summary>
+
+| Input | Effect |
+| --- | --- |
+| `tag` | The tag of the published release. |
+| `version` | The version of the changelog section. |
+| `project` | The name in the comment: letters, digits, spaces, `.`, `-` and `_`. |
+| `changelog` | The changelog file at the tag, `CHANGELOG.md` by default. |
+| `skip-authors` | Logins that get no comment, separated by commas. The repository owner is always one of them, except with the value `none`. |
+| `dry-run` | `true` lists the comments in the job summary and posts nothing. |
+
+</details>
+
+Bots, deleted accounts, locked pull requests and merges outside the tag get no comment. A rerun posts only the comments that are missing. More than 50 due comments stop the job before the first one, and so does a release over 7 days old.
 
 ## Renovate
 

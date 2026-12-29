@@ -17,14 +17,19 @@ import {
 import { planLabels } from './labels';
 import {
 	COMPOSE_BUDGET_MS,
+	INVALID_TAG,
 	INVALID_TEMPLATE,
 	NEEDS_RELEASE_TAG,
 	composeRelease,
 	fixHeading,
+	changelogSections,
 	installBlock,
+	parseTag,
 	parseVersion,
-	releaseNotes
+	releaseNotes,
+	tagPrefix
 } from './release-notes';
+import { commentOnRelease, freshReleaseUrl, parseProject, parseSkipAuthors } from './release-comment';
 import { INVALID_BRANCH, nextVersion, releasePrBody, releaseTitle } from './release-pr';
 import { checkRegressionGuard } from './regression';
 import { hasComparison, mediaDiagnostic, parseRenderedPolicy, renderedFiles } from './rendered-media';
@@ -40,6 +45,7 @@ export const MODES = [
 	'release-notes',
 	'next-version',
 	'release-pr-body',
+	'release-comment',
 	'verdict',
 	'workflow-lint'
 ] as const;
@@ -66,6 +72,9 @@ export const INPUT_NAMES = [
 	'release-branch',
 	'release-entries',
 	'release-pinned',
+	'project',
+	'skip-authors',
+	'dry-run',
 	'expected-jobs',
 	'job-results',
 	'workflow-exceptions'
@@ -88,6 +97,7 @@ export const MISSING_TEMPLATE = 'The release-notes check could not read install-
 export const INVALID_NOTES_ARTIFACT = 'notes-artifact must be an artifact name without surrounding whitespace.';
 export const NEEDS_COMPOSED_NOTES = 'notes-artifact needs check: release-notes with a release-tag.';
 export const INVALID_ENTRIES = 'release-entries must be the entries output of the next-version check.';
+export const INVALID_DRY_RUN = 'dry-run must be true or false.';
 export const MISSING_ACTIONLINT = 'The workflow-lint check could not find actionlint.';
 export const UNEXPECTED_FAILURE = 'PR Guardrails failed unexpectedly.';
 
@@ -102,6 +112,7 @@ interface Outcome {
 	errors: Annotation[];
 	notes: string[];
 	outputs?: Readonly<Record<string, string>>;
+	summary?: readonly string[];
 }
 
 const errors = (messages: readonly string[], notes: string[] = []): Outcome => ({
@@ -145,6 +156,9 @@ function parseInputs(env: Environment): Inputs {
 		'release-branch': read('release-branch'),
 		'release-entries': read('release-entries'),
 		'release-pinned': read('release-pinned'),
+		project: read('project'),
+		'skip-authors': read('skip-authors'),
+		'dry-run': read('dry-run'),
 		'expected-jobs': read('expected-jobs'),
 		'job-results': read('job-results'),
 		'workflow-exceptions': read('workflow-exceptions')
@@ -341,6 +355,35 @@ function releasePr(inputs: Inputs, runtime: Runtime): Outcome {
 	return errors([], [`The release PR body is in ${notesFile}.`]);
 }
 
+async function releaseComment(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
+	const { env, clock } = runtime;
+	const version = parseVersion(inputs['release-version']);
+	const tag = parseTag(inputs['release-tag']);
+	if (tag !== inputs['release-tag']) throw new GuardrailError(INVALID_TAG);
+	tagPrefix(tag, version);
+	const changelogPath = inputs.changelog.trim();
+	if (!isRelativePath(changelogPath)) throw new GuardrailError(INVALID_CHANGELOG);
+	const dryRun = inputs['dry-run'].trim();
+	if (dryRun !== 'true' && dryRun !== 'false') throw new GuardrailError(INVALID_DRY_RUN);
+	const github = new GitHub(env, runtime.fetch);
+	const request = {
+		tag,
+		project: parseProject(inputs.project),
+		skipAuthors: parseSkipAuthors(inputs['skip-authors'], github.repository.split('/')[0] ?? ''),
+		dryRun: dryRun === 'true'
+	};
+	const url = await freshReleaseUrl(github, tag, clock.now());
+	const changelog = await github.fileText(changelogPath, encodeURIComponent(`refs/tags/${tag}`));
+	const sections = changelogSections(changelog ?? '').filter((section) => section.version === version);
+	const [section] = sections;
+	if (section === undefined || sections.length !== 1) {
+		throw new GuardrailError(`${changelogPath} at ${tag} has ${sections.length} sections for ${version}; the comments need exactly one.`);
+	}
+	const result = await commentOnRelease(github, clock, section.rows, url, request);
+	const notes = result.decisions.length === 0 ? [`The ${tag} section credits no pull request.`] : result.decisions;
+	return { ...errors(result.errors, notes), summary: notes };
+}
+
 async function release(inputs: Inputs, runtime: Runtime): Promise<Outcome> {
 	const version = parseVersion(inputs['release-version']);
 	const directory = parseDirectory(inputs['fragment-directory']);
@@ -416,6 +459,8 @@ async function outcome(runtime: Runtime): Promise<Outcome> {
 			return next(inputs, runtime);
 		case 'release-pr-body':
 			return releasePr(inputs, runtime);
+		case 'release-comment':
+			return releaseComment(inputs, runtime);
 		case 'verdict':
 			return verdict(inputs);
 		case 'workflow-lint':
@@ -434,6 +479,10 @@ export async function runGuardrails(runtime: Runtime): Promise<number> {
 	const outputFile = runtime.env.GITHUB_OUTPUT ?? '';
 	if (outputFile !== '') {
 		for (const [name, value] of Object.entries(result.outputs ?? {})) appendFileSync(outputFile, `${name}=${value}\n`);
+	}
+	const summaryFile = runtime.env.GITHUB_STEP_SUMMARY ?? '';
+	if (summaryFile !== '' && result.summary !== undefined) {
+		appendFileSync(summaryFile, `${result.summary.map((row) => `- ${row}`).join('\n')}\n`);
 	}
 	for (const annotation of result.errors) runtime.print(errorCommand(annotation));
 	return result.errors.length === 0 ? 0 : 1;

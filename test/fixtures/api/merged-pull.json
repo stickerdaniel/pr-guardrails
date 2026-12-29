@@ -1,0 +1,11 @@
+{
+  "number": 2,
+  "merged": true,
+  "merge_commit_sha": "41c19c7966e30917abd52a8fdf4fc78175033dd2",
+  "locked": false,
+  "user": {
+    "login": "github-actions[bot]",
+    "id": 41898282,
+    "type": "Bot"
+  }
+}

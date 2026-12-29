@@ -30,6 +30,7 @@ const MAX_BODY_LENGTH = 1_000_000;
 const FETCH_TIMEOUT_MS = 15_000;
 const SEARCH_SPACING_MS = 2_000;
 const MAX_TAG_PAGES = 10;
+const MAX_COMMENT_PAGES = 50;
 const COMPARE_STATUSES = ['ahead', 'behind', 'identical', 'diverged'] as const;
 const NEXT_PAGE = /<([^>]+)>;\s*rel="next"/u;
 export const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/u;
@@ -72,6 +73,18 @@ export interface MergedPulls {
 export interface Author {
 	login: string;
 	type: string;
+}
+
+export interface PublishedRelease {
+	url: string;
+	publishedAt: number;
+}
+
+export interface MergedPull {
+	number: number;
+	author: Author;
+	locked: boolean;
+	mergeCommit: string | undefined;
 }
 
 export interface PullRequest {
@@ -340,7 +353,7 @@ export class GitHub {
 		}
 		const type = response.headers.get('content-type') ?? '';
 		const expected = accept === 'json' ? /^application\/json(?:\s*;|$)/iu : /^text\/html(?:\s*;|$)/iu;
-		if (response.status !== 200 || response.redirected || !expected.test(type)) {
+		if ((response.status !== 200 && response.status !== 201) || response.redirected || !expected.test(type)) {
 			throw new RequestFailure(endpoint, response.status);
 		}
 		try {
@@ -558,6 +571,67 @@ export class GitHub {
 		const status = COMPARE_STATUSES.find((candidate) => isRecord(value) && value.status === candidate);
 		if (status === undefined) fail('GitHub API GET compare returned an unexpected status.');
 		return status;
+	}
+
+	async publishedRelease(tag: string): Promise<PublishedRelease | undefined> {
+		const path = `/repos/${this.repository}/releases/tags/${encodeURIComponent(tag)}`;
+		let reply: Reply;
+		try {
+			reply = await this.#send('GET', path, 'json');
+		} catch (error) {
+			if (error instanceof RequestFailure && error.status === 404) return undefined;
+			throw described(error);
+		}
+		const value = parsed(reply, path);
+		if (!isRecord(value) || value.tag_name !== tag || typeof value.html_url !== 'string') {
+			fail('GitHub API GET release returned an unexpected shape.');
+		}
+		const publishedAt = typeof value.published_at === 'string' ? Date.parse(value.published_at) : NaN;
+		if (value.draft !== false || Number.isNaN(publishedAt)) return undefined;
+		return { url: value.html_url, publishedAt };
+	}
+
+	async mergedPull(number: number): Promise<MergedPull> {
+		const { value } = await this.#lookup(`/repos/${this.repository}/pulls/${number}`);
+		if (
+			!isRecord(value) ||
+			value.number !== number ||
+			typeof value.merged !== 'boolean' ||
+			typeof value.locked !== 'boolean'
+		) {
+			fail(`GitHub API returned an unexpected shape for #${number}.`);
+		}
+		const mergeCommit = value.merged ? sha({ sha: value.merge_commit_sha }) : undefined;
+		if (value.merged && mergeCommit === undefined) fail(`GitHub API returned no merge commit for #${number}.`);
+		return {
+			number,
+			author: parseAuthor(value.user) ?? { login: 'ghost', type: 'User' },
+			locked: value.locked,
+			mergeCommit
+		};
+	}
+
+	async botComments(number: number): Promise<string[]> {
+		const bodies: string[] = [];
+		let path: string | undefined = `/repos/${this.repository}/issues/${number}/comments?per_page=${PAGE_SIZE}`;
+		for (let page = 0; path !== undefined; page++) {
+			if (page === MAX_COMMENT_PAGES) fail(`#${number} has more than ${MAX_COMMENT_PAGES} pages of comments.`);
+			const { value, next }: { value: unknown; next: string | undefined } = await this.#lookup(path);
+			if (!Array.isArray(value)) fail(`GitHub API returned an unexpected shape for the comments of #${number}.`);
+			for (const comment of value.filter(isRecord)) {
+				if (parseAuthor(comment.user)?.login === ACTIONS_BOT && typeof comment.body === 'string') bodies.push(comment.body);
+			}
+			path = next;
+		}
+		return bodies;
+	}
+
+	async addComment(number: number, body: string): Promise<void> {
+		try {
+			await this.#send('POST', `/repos/${this.repository}/issues/${number}/comments`, 'json', { body });
+		} catch (error) {
+			throw described(error);
+		}
 	}
 
 	async renderMarkdown(text: string): Promise<string> {
