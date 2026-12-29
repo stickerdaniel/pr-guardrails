@@ -379,8 +379,8 @@ async function releaseComment(inputs: Inputs, runtime: Runtime): Promise<Outcome
 	if (section === undefined || sections.length !== 1) {
 		throw new GuardrailError(`${changelogPath} at ${tag} has ${sections.length} sections for ${version}; the comments need exactly one.`);
 	}
-	const result = await commentOnRelease(github, clock, section.rows.join('\n'), url, request);
-	const notes = result.decisions.length === 0 ? [`The ${tag} section links no pull request.`] : result.decisions;
+	const result = await commentOnRelease(github, clock, section.rows, url, request);
+	const notes = result.decisions.length === 0 ? [`The ${tag} section credits no pull request.`] : result.decisions;
 	return { ...errors(result.errors, notes), summary: notes };
 }
 

@@ -152,9 +152,20 @@ describe('release comment', () => {
 		expect(numbers(api)).toEqual([1]);
 	});
 
+	it('reads only the credit at the end of an entry', async () => {
+		const section = [
+			`- Undo ${link(3)} and (${link(4)}) again. (${link(1)})`,
+			`- Long entry\n  over two lines.\n  (${link(2)} by @mira-example, ${link(5)} by @Second-Example)`,
+			`\nSee ${link(6)}. (${link(7)})`
+		].join('\n');
+		const api = new CommentGitHub({ 1: {}, 2: {}, 3: {}, 4: {}, 5: {}, 6: {}, 7: {} }, section);
+		await api.run();
+		expect(numbers(api)).toEqual([1, 2, 5]);
+	});
+
 	it('comments once on a pull request that a second link spells with a zero', async () => {
 		const zero = `[#01](https://github.com/${REPO}/pull/01)`;
-		const api = new CommentGitHub({ 1: {} }, `- Entry. (${link(1)})\n- Again ${zero}.`);
+		const api = new CommentGitHub({ 1: {} }, `- Entry. (${link(1)})\n- Again. (${zero})`);
 		await api.run();
 		expect(numbers(api)).toEqual([1]);
 	});

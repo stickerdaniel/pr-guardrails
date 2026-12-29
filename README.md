@@ -277,7 +277,7 @@ The job fails when the tag names another commit, when the notes differ from the 
 
 ## Release comments
 
-`release-comment.yml` writes one comment on each merged pull request of another person that the changelog section of the release links:
+`release-comment.yml` writes one comment on each merged pull request of another person that the changelog section of the release credits, by a link in parentheses at the end of an entry:
 
 ```text
 Hey @<login>, your change is live in [<tag>](<release URL>). Thanks for contributing to <project>!

@@ -1,5 +1,5 @@
 import { type Clock, type GitHub, GuardrailError, LOGIN, type MergedPull } from './github';
-import { linkedPullRequests } from './release-notes';
+import { creditedPullRequests } from './release-notes';
 
 export const INVALID_PROJECT = 'project must be a name of letters, digits, spaces, dots, hyphens and underscores.';
 export const INVALID_SKIP_AUTHORS = 'skip-authors must be none or a list of GitHub logins, separated by commas.';
@@ -75,14 +75,14 @@ async function skipReason(api: CommentApi, pull: MergedPull, request: CommentReq
 export async function commentOnRelease(
 	api: CommentApi,
 	clock: Clock,
-	section: string,
+	section: readonly string[],
 	url: string,
 	request: CommentRequest
 ): Promise<CommentResult> {
 	const decisions: string[] = [];
 	const errors: string[] = [];
 	const planned: { number: number; login: string }[] = [];
-	for (const linked of linkedPullRequests(section, api.repository)) {
+	for (const linked of creditedPullRequests(section, api.repository)) {
 		const pull = await api.mergedPull(Number(linked));
 		const reason = await skipReason(api, pull, request);
 		if (reason === undefined) planned.push({ number: pull.number, login: pull.author.login });

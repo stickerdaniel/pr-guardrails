@@ -8,7 +8,8 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const HEADING = /^## (?:(?<dated>\S+) \(.*\)|\[(?<bracketed>[^\]]+)\] - .*)$/u;
 const BULLET = /^[-*] /u;
 const CONTINUATION = /^\s+\S/u;
-const ATTRIBUTION = / \(\[#\d+\]\([^()\s]+\)(?:, \[#\d+\]\([^()\s]+\))*\)$/u;
+const PULL_CREDIT = String.raw`\[#\d+\]\([^()\s]+\)(?: by @[A-Za-z0-9-]+)?`;
+const ATTRIBUTION = new RegExp(String.raw` \(${PULL_CREDIT}(?:, ${PULL_CREDIT})*\)$`, 'u');
 
 export interface ReleaseNotesInput {
 	version: string;
@@ -26,7 +27,7 @@ export function parseVersion(value: string): string {
 	return version;
 }
 
-function bullets(section: readonly string[]): string[] {
+function entries(section: readonly string[]): string[] {
 	const found: string[] = [];
 	let open = false;
 	for (const row of section) {
@@ -34,7 +35,11 @@ function bullets(section: readonly string[]): string[] {
 		else if (open && CONTINUATION.test(row)) found[found.length - 1] += `\n${row}`;
 		open = BULLET.test(row) || (open && CONTINUATION.test(row));
 	}
-	return found.map((bullet) => sentence(bullet).replace(ATTRIBUTION, ''));
+	return found;
+}
+
+function bullets(section: readonly string[]): string[] {
+	return entries(section).map((entry) => sentence(entry).replace(ATTRIBUTION, ''));
 }
 
 export interface ChangelogSection {
@@ -121,6 +126,11 @@ function pullLink(repository: string): RegExp {
 
 export function linkedPullRequests(section: string, repository: string): string[] {
 	return [...new Set(Array.from(section.matchAll(pullLink(repository)), (match) => match[1] ?? ''))];
+}
+
+export function creditedPullRequests(section: readonly string[], repository: string): string[] {
+	const credits = entries(section).map((entry) => ATTRIBUTION.exec(sentence(entry))?.[0] ?? '');
+	return linkedPullRequests(credits.join('\n'), repository);
 }
 
 function credit(section: string, repository: string, authors: ReadonlyMap<string, string>) {
