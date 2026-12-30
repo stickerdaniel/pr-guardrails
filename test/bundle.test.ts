@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { INPUT_NAMES } from '../src/main';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BUNDLE = path.join(ROOT, 'run', 'index.mjs');
@@ -63,6 +64,18 @@ describe('shipped bundle', () => {
 
 	it('is the byte-for-byte build of the current source', () => {
 		expect(rebuilt.bundle === readFileSync(BUNDLE, 'utf8')).toBe(true);
+	});
+
+	it('prints every error to a slow reader', () => {
+		const jobs = Array.from({ length: 3000 }, (_, index) => `job${index}`);
+		const inputs = Object.fromEntries(INPUT_NAMES.map((name) => [name, '']));
+		Object.assign(inputs, { check: 'verdict', 'expected-jobs': JSON.stringify(jobs), 'job-results': '{}' });
+		const run = spawnSync('bash', ['-o', 'pipefail', '-c', 'node "$BUNDLE" | (sleep 1; cat)'], {
+			encoding: 'utf8',
+			env: { PATH: process.env.PATH, BUNDLE, INPUT_INPUTS: JSON.stringify(inputs) }
+		});
+		expect(run.status).toBe(1);
+		expect(run.stdout.match(/has no result in this run/gu)).toHaveLength(jobs.length);
 	});
 
 	it('records the license and version of every bundled package', () => {
