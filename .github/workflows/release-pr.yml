@@ -29,5 +29,3 @@ jobs:
     with:
       version: ${{ inputs.version }}
       dry-run: ${{ github.event_name == 'pull_request' || inputs.dry-run == true }}
-      release-files: CHANGELOG.md
-      prepare: pipx run towncrier==26.9.0 build --version "$VERSION" --date "$RELEASE_DATE" --yes
