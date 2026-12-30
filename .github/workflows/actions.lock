@@ -4,11 +4,12 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/changelog.yml':
-        - 'stickerdaniel/release-captain@RELEASE_CAPTAIN_SHA'
+        - 'stickerdaniel/release-captain@d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d'
     '.github/workflows/ci.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
         - 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'
+    '.github/workflows/github-release.yml': []
     '.github/workflows/release-pr.yml': []
     '.github/workflows/release.yml': []
 dependencies:
@@ -32,9 +33,9 @@ dependencies:
         commit: 'sha1-0c5077e51419868618aeaa5fe8019c62421857d6'
         owner_id: 108928776
         repo_id: 512644635
-    'stickerdaniel/release-captain@RELEASE_CAPTAIN_SHA':
-        ref: 'v1.0.0'
-        commit: 'sha1-RELEASE_CAPTAIN_SHA'
+    'stickerdaniel/release-captain@d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d':
+        ref: 'v1.1.0'
+        commit: 'sha1-d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d'
         owner_id: 63877413
         repo_id: 1516829916
         uses:

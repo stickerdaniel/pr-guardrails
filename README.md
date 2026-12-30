@@ -29,7 +29,7 @@ jobs:
   metadata:
     runs-on: ubuntu-latest
     steps:
-      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v1.4.0
+      - uses: stickerdaniel/pr-guardrails@<commit-sha> # v2.0.0
         with:
           check: metadata
 ```
@@ -48,7 +48,7 @@ Extend the preset and keep the release version in `description`, so Renovate mov
 ```json
 {
 	"extends": ["github>stickerdaniel/pr-guardrails#<commit-sha>"],
-	"description": "pr-guardrails v1.4.0"
+	"description": "pr-guardrails v2.0.0"
 }
 ```
 

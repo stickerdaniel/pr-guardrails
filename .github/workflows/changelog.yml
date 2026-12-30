@@ -18,6 +18,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: stickerdaniel/release-captain@RELEASE_CAPTAIN_SHA # v1.0.0
+      - uses: stickerdaniel/release-captain@d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d # v1.1.0
         with:
           check: fragment
