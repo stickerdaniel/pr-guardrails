@@ -1,0 +1,19 @@
+name: PR Guardrails check
+description: The Node part of pr-guardrails. Call the action in the repository root instead.
+
+inputs:
+  inputs:
+    description: The inputs of the root action as JSON.
+    required: true
+  token:
+    description: Token of the job, only for checks that read or write through the GitHub API.
+    required: false
+    default: ""
+  actionlint:
+    description: Path of the actionlint binary, only for workflow-lint.
+    required: false
+    default: ""
+
+runs:
+  using: node24
+  main: index.mjs

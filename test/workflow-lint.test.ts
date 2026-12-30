@@ -1,12 +1,12 @@
-import { afterAll, describe, expect, it } from 'bun:test';
+import { afterAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { MISSING_ACTIONLINT } from '../src/main';
 import { INVALID_EXCEPTIONS } from '../src/workflow-lint';
+import { ACTIONLINT } from './fixtures/actionlint';
 import { runAction } from './fixtures/github';
 
-const ACTIONLINT = process.env.GUARDRAILS_ACTIONLINT ?? Bun.which('actionlint') ?? '';
 const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1';
 const SETUP_BUN = 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0';
 const WORKSPACES = mkdtempSync(path.join(tmpdir(), 'pr-guardrails-lint-'));
@@ -31,8 +31,8 @@ async function lint(root: string, exceptions = '') {
 		env: {
 			GITHUB_EVENT_NAME: 'pull_request',
 			GITHUB_WORKSPACE: root,
-			GUARDRAILS_ACTIONLINT: ACTIONLINT,
-			GUARDRAILS_TOKEN: ''
+			INPUT_ACTIONLINT: ACTIONLINT,
+			INPUT_TOKEN: ''
 		}
 	});
 }
@@ -575,7 +575,7 @@ describe('workflow lint', () => {
 	it('refuses to run without actionlint', async () => {
 		const run = await runAction({
 			inputs: { check: 'workflow-lint' },
-			env: { GITHUB_WORKSPACE: workspace({}), GUARDRAILS_ACTIONLINT: '', GUARDRAILS_TOKEN: '' }
+			env: { GITHUB_WORKSPACE: workspace({}), INPUT_ACTIONLINT: '', INPUT_TOKEN: '' }
 		});
 		expect(run.errors).toEqual([MISSING_ACTIONLINT]);
 	});

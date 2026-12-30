@@ -1,5 +1,5 @@
 name: PR Guardrails
-description: Check pull request metadata, labels, rendered media, changelog fragments, release notes, required jobs and workflow policy.
+description: Check pull request metadata, labels, rendered media, required jobs and workflow policy.
 author: stickerdaniel
 branding:
   icon: shield
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   check:
-    description: The check to run. metadata, labels, rendered-media, fragment, release-notes, next-version, release-pr-body, release-comment, verdict or workflow-lint.
+    description: The check to run. metadata, labels, rendered-media, verdict or workflow-lint.
     required: true
   metadata-checks:
     description: Comma-separated metadata predicates. title, english and regression.
@@ -25,78 +25,6 @@ inputs:
     description: Label that waives rendered media evidence. Empty disables the waiver.
     required: false
     default: ""
-  fragment-directory:
-    description: Directory of changelog fragments.
-    required: false
-    default: changelog.d
-  fragment-categories:
-    description: JSON object that maps a title type, or breaking for a title with !, to its fragment category. Empty maps breaking, feat and fix to themselves.
-    required: false
-    default: ""
-  fragment-paths:
-    description: Directories, one per line. A title-required fragment is needed only when the pull request changes a file under one of them. Empty requires it for every change.
-    required: false
-    default: ""
-  release-version:
-    description: Version the release-notes and release-pr-body checks read from the changelog, such as 1.2.3. For next-version, a version that replaces the computed one.
-    required: false
-    default: ""
-  changelog:
-    description: Changelog file the release checks read.
-    required: false
-    default: CHANGELOG.md
-  notes-file:
-    description: File the release-notes check writes the section to, or release-pr-body the pull request body, relative to the workspace or absolute.
-    required: false
-    default: ""
-  release-tag:
-    description: Tag of this release, such as v1.2.3. release-comment needs it. For release-notes, non-empty makes notes-file the composed GitHub release body and needs contents read.
-    required: false
-    default: ""
-  previous-tag:
-    description: auto, an existing tag, or empty for no compare link. auto picks the highest lower tag of the release-tag family that is an ancestor of GITHUB_SHA.
-    required: false
-    default: ""
-  install-template:
-    description: Repository-relative file with a "## Install or update" heading, added after the changelog section. $VERSION and ${VERSION} become the release version.
-    required: false
-    default: ""
-  notes-artifact:
-    description: Artifact name for the composed notes. Non-empty needs release-tag, uploads notes-file as notes.md for 90 days and sets notes-artifact-id and notes-sha256 for github-release.yml.
-    required: false
-    default: ""
-  first-version:
-    description: Version the next-version check returns when the changelog has no released version.
-    required: false
-    default: ""
-  tag-prefix:
-    description: Text before the version in the release tag, such as v or pkg@, for next-version and release-pr-body.
-    required: false
-    default: v
-  release-branch:
-    description: Branch of the release pull request, for next-version and release-pr-body.
-    required: false
-    default: release/next
-  release-entries:
-    description: The entries output of next-version, for release-pr-body.
-    required: false
-    default: ""
-  release-pinned:
-    description: The pinned output of next-version, for release-pr-body. true keeps the version for later updates of the pull request.
-    required: false
-    default: ""
-  project:
-    description: Name of the project in the text of release-comment.
-    required: false
-    default: ""
-  skip-authors:
-    description: Comma-separated logins that get no release-comment besides the repository owner. none skips nobody, the owner included.
-    required: false
-    default: ""
-  dry-run:
-    description: true makes release-comment list the comments without posting them.
-    required: false
-    default: "false"
   expected-jobs:
     description: JSON array of the job IDs in needs that must succeed.
     required: false
@@ -110,37 +38,9 @@ inputs:
     required: false
     default: ""
 
-outputs:
-  release:
-    description: true when next-version found a pending changelog fragment, false otherwise.
-    value: ${{ steps.check.outputs.release }}
-  version:
-    description: The version next-version chose.
-    value: ${{ steps.check.outputs.version }}
-  pinned:
-    description: true when a person set the version next-version chose.
-    value: ${{ steps.check.outputs.pinned }}
-  entries:
-    description: The number of pending changelog fragments next-version found.
-    value: ${{ steps.check.outputs.entries }}
-  notes-artifact-id:
-    description: Id of the uploaded notes artifact, empty without notes-artifact.
-    value: ${{ steps.witness-upload.outputs.artifact-id }}
-  notes-sha256:
-    description: sha256 of the uploaded notes.md, empty without notes-artifact.
-    value: ${{ steps.witness.outputs.sha256 }}
-
 runs:
   using: composite
   steps:
-    - name: Set up Bun
-      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      with:
-        bun-version: 1.4.5
-        # Any job on the default branch can fill the cache, and jobs with a write
-        # token trust the output of this action.
-        no-cache: true
-
     - name: Install actionlint
       if: inputs.check == 'workflow-lint'
       shell: bash
@@ -153,52 +53,9 @@ runs:
         mkdir -p "$RUNNER_TEMP/actionlint"
         tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint" actionlint
 
-    - name: Run PR Guardrails
-      id: check
-      shell: bash
-      working-directory: ${{ github.action_path }}
-      env:
-        GUARDRAILS_INPUTS: ${{ toJSON(inputs) }}
-        GUARDRAILS_TOKEN: ${{ (contains(fromJSON('["metadata","labels","rendered-media","fragment","next-version","release-comment"]'), inputs.check) || (inputs.check == 'release-notes' && inputs.release-tag != '')) && github.token || '' }}
-        GUARDRAILS_ACTIONLINT: ${{ inputs.check == 'workflow-lint' && format('{0}/actionlint/actionlint', runner.temp) || '' }}
-      run: bun --no-env-file --no-install "$GITHUB_ACTION_PATH/dist/guardrails.mjs"
-
-    - name: Stage the release notes witness
-      id: witness-stage
-      if: inputs.notes-artifact != ''
-      shell: bash
-      env:
-        NOTES_FILE: ${{ inputs.notes-file }}
-      run: |
-        set -euo pipefail
-        case "$NOTES_FILE" in
-          /*) source="$NOTES_FILE" ;;
-          *) source="$GITHUB_WORKSPACE/$NOTES_FILE" ;;
-        esac
-        directory="$(mktemp -d "$RUNNER_TEMP/pr-guardrails-witness.XXXXXX")"
-        cp "$source" "$directory/notes.md"
-        echo "file=$directory/notes.md" >> "$GITHUB_OUTPUT"
-
-    - name: Upload the release notes witness
-      id: witness-upload
-      if: inputs.notes-artifact != ''
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    - name: Run the check
+      uses: $/run
       with:
-        name: ${{ inputs.notes-artifact }}
-        path: ${{ steps.witness-stage.outputs.file }}
-        if-no-files-found: error
-        overwrite: true
-        retention-days: 90
-
-    - name: Record the release notes witness
-      id: witness
-      if: inputs.notes-artifact != ''
-      shell: bash
-      env:
-        FILE: ${{ steps.witness-stage.outputs.file }}
-        ARTIFACT_ID: ${{ steps.witness-upload.outputs.artifact-id }}
-      run: |
-        set -euo pipefail
-        sha256="$(sha256sum "$FILE" | cut -d' ' -f1)"
-        echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
-        echo "Release notes: artifact $ARTIFACT_ID, sha256 $sha256, run attempt $GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+        inputs: ${{ toJSON(inputs) }}
+        token: ${{ contains(fromJSON('["metadata","labels","rendered-media"]'), inputs.check) && github.token || '' }}
+        actionlint: ${{ inputs.check == 'workflow-lint' && format('{0}/actionlint/actionlint', runner.temp) || '' }}

@@ -4,40 +4,20 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/changelog.yml':
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'
+        - 'stickerdaniel/release-captain@d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d'
     '.github/workflows/ci.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         - 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'
-    '.github/workflows/github-release.yml':
-        - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
-    '.github/workflows/release-comment.yml':
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'
-    '.github/workflows/release-pr.yml':
-        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'
-        - 'peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03'
-    '.github/workflows/release.yml':
-        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6'
+    '.github/workflows/github-release.yml': []
+    '.github/workflows/release-pr.yml': []
+    '.github/workflows/release.yml': []
 dependencies:
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1':
         ref: 'v7.0.1'
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333':
-        ref: 'v8.0.2'
-        commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
-        owner_id: 44036562
-        repo_id: 192626254
     'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1':
         ref: 'v7.1.0'
         commit: 'sha1-949feb2413d6458794dcd2491c4babbbce0c15c1'
@@ -53,8 +33,10 @@ dependencies:
         commit: 'sha1-0c5077e51419868618aeaa5fe8019c62421857d6'
         owner_id: 108928776
         repo_id: 512644635
-    'peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03':
-        ref: 'v8.1.4'
-        commit: 'sha1-197560e40247a4a511e4a792e6dbcfbcabd37b03'
-        owner_id: 18365890
-        repo_id: 197176365
+    'stickerdaniel/release-captain@d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d':
+        ref: 'v1.1.0'
+        commit: 'sha1-d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d'
+        owner_id: 63877413
+        repo_id: 1516829916
+        uses:
+            - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'

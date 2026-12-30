@@ -3,7 +3,8 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"build": "bun build src/main.ts --target=bun --minify --outfile=dist/guardrails.mjs",
+		"build": "bun build src/index.ts --target=node --minify --outfile=run/index.mjs",
+		"test": "vitest run",
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
@@ -13,8 +14,10 @@
 		"yaml": "2.9.1"
 	},
 	"devDependencies": {
-		"@types/bun": "1.4.5",
+		"@actions/expressions": "0.3.62",
+		"@types/node": "24.19.5",
 		"renovate": "45.3.2",
-		"typescript": "7.0.2"
+		"typescript": "7.0.2",
+		"vitest": "5.1.2"
 	}
 }

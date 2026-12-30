@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { INCOMPLETE_FILES, INVALID_FILES_DATA, MOVED_DURING_CHECK } from '../src/github';
@@ -55,7 +55,7 @@ describe('rendered media', () => {
 		async (name) => {
 			const { run } = await media({ files: [{ filename: name }] });
 			expect(run.exitCode).toBe(1);
-			expect(run.errors.at(0)).toStartWith(`This pull request changes ${name},`);
+			expect(run.errors.at(0)).toMatch(new RegExp(`^This pull request changes ${name},`, 'u'));
 		}
 	);
 
@@ -85,7 +85,7 @@ describe('rendered media', () => {
 		const { run } = await media({
 			files: [{ filename: 'changelog.d/FORMAT.md', status: 'renamed', previous_filename: 'changelog.d/README.md' }]
 		});
-		expect(run.errors.at(0)).toStartWith('This pull request changes changelog.d/FORMAT.md,');
+		expect(run.errors.at(0)).toMatch(/^This pull request changes changelog\.d\/FORMAT\.md,/u);
 	});
 
 	it('ignores a manifest change outside the configured field', async () => {

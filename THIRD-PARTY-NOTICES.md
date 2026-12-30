@@ -4,7 +4,7 @@ PR Guardrails is licensed under the Apache License 2.0 in [`LICENSE`](LICENSE). 
 
 ## Bundled packages
 
-`dist/guardrails.mjs` bundles these packages.
+`run/index.mjs` bundles these packages.
 
 | Package | Version | Author | License | License text |
 | --- | --- | --- | --- | --- |
@@ -47,7 +47,6 @@ Daniel Sticker changed each file listed below. Each change is a port from Python
 | `src/title.ts` | `scripts/check_pr_title.py` | Subjects must start with an uppercase letter and may have 50 code points. |
 | `src/labels.ts` | `.github/workflows/label-pr.yml` | Labels change through the REST API instead of the GitHub CLI. |
 | `src/rendered-media.ts` | `scripts/check_readme_media.py` | The caller supplies the rendered paths, JSON fields and an optional waiver label. parse5 parses the rendered HTML. |
-| `src/fragment.ts` | `scripts/check_changelog_fragment.py` | The caller supplies the fragment directory. The types are fixed to breaking, feat and fix. A pull request may keep one fragment of its own number. |
 | `src/verdict.ts` | `scripts/ci_gate.py` | The caller supplies the expected job IDs and `toJSON(needs)`. Every expected job must succeed. |
 | `src/github.ts` | `scripts/check_changelog_fragment.py` | The file inventory reads pages by count and rechecks the head and base after pagination. |
 | `test/fixtures/rendered-media/*.html` | `tests/fixtures/readme_media/*.html` | Unchanged. |

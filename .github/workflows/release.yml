@@ -1,10 +1,5 @@
 name: Release
 
-# A merge that adds a new top section to CHANGELOG.md releases that version:
-# the notes job composes the section with the built action, and the release
-# job tags the merge commit and creates the GitHub Release through
-# github-release.yml. The version gate skips a tagged version, so when only the
-# release fails, rerun the failed jobs of the original run.
 on:
   push:
     branches: [main]
@@ -13,74 +8,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
-  notes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      release: ${{ steps.version.outputs.release }}
-      version: ${{ steps.version.outputs.version }}
-      notes-artifact-id: ${{ steps.notes.outputs.notes-artifact-id }}
-      notes-sha256: ${{ steps.notes.outputs.notes-sha256 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Read the newest version
-        id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version="$(sed -nE 's/^## ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?) \(.*\)$/\1/p' CHANGELOG.md | head -n 1)"
-          if [ -z "$version" ]; then
-            echo "CHANGELOG.md has no released section yet."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          status=0
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" > /dev/null 2> "$RUNNER_TEMP/tag.err" || status=$?
-          if [ "$status" -eq 0 ]; then
-            release=false
-            echo "v$version is already tagged."
-          elif grep -q 'HTTP 404' "$RUNNER_TEMP/tag.err"; then
-            release=true
-          else
-            cat "$RUNNER_TEMP/tag.err"
-            echo "::error::Reading the tag v$version failed."
-            exit 1
-          fi
-          {
-            echo "release=$release"
-            echo "version=$version"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Compose the release notes with the built action
-        id: notes
-        if: steps.version.outputs.release == 'true'
-        uses: $/
-        with:
-          check: release-notes
-          release-version: ${{ steps.version.outputs.version }}
-          release-tag: v${{ steps.version.outputs.version }}
-          previous-tag: auto
-          notes-file: ${{ runner.temp }}/notes.md
-          notes-artifact: release-notes
-
   release:
-    needs: notes
-    if: needs.notes.outputs.release == 'true'
     permissions:
       contents: write
-    uses: ./.github/workflows/github-release.yml
+      pull-requests: write
+    uses: stickerdaniel/release-captain/.github/workflows/release.yml@d4332e6d5fb7ca3fa7e703ac4e4f4ad5a33d007d # v1.1.0
     with:
-      tag: v${{ needs.notes.outputs.version }}
-      commit: ${{ github.sha }}
-      mode: create
-      notes-artifact-id: ${{ needs.notes.outputs.notes-artifact-id }}
-      notes-sha256: ${{ needs.notes.outputs.notes-sha256 }}
+      project: pr-guardrails

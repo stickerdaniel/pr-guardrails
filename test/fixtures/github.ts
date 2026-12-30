@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
-import type { Clock, Fetch } from '../../src/github';
-import type { Runtime } from '../../src/main';
+import type { Fetch } from '../../src/github';
+import { runGuardrails } from '../../src/main';
 
 export const REPOSITORY = 'stickerdaniel/linkedin-mcp-server';
 export const NUMBER = 1562;
@@ -38,25 +38,6 @@ export interface FileSpec {
 	status?: string;
 	patch?: string | null;
 	previous_filename?: string;
-	content?: string | null;
-}
-
-const NO_NEWLINE = '\\ No newline at end of file';
-
-export function finalText(patch: string): string {
-	const kept: string[] = [];
-	let previous = '';
-	let newline = true;
-	for (const row of patch.split('\n')) {
-		if (row === NO_NEWLINE) {
-			if (!previous.startsWith('-')) newline = false;
-		} else if (!row.startsWith('@@') && !row.startsWith('-')) {
-			kept.push(row.slice(1));
-			newline = true;
-		}
-		previous = row;
-	}
-	return `${kept.join('\n')}${newline ? '\n' : ''}`;
 }
 
 export function changedFile(spec: FileSpec): JsonObject {
@@ -113,7 +94,6 @@ export interface FakeState {
 	pullRequestAfterFiles?: JsonObject;
 	filePages: Json[];
 	labels: string[];
-	contents?: Map<string, string | null>;
 	markdown?: string;
 	failPaths?: string[];
 	replacements?: { prefix: string; value: Json }[];
@@ -158,14 +138,6 @@ export class FakeGitHub {
 			const after = this.state.pullRequestAfterFiles;
 			return json(after !== undefined && this.#pullRequestReads > 1 ? after : this.state.pullRequest);
 		}
-		const contents = new RegExp(`^${prefix}/contents/(.+)\\?ref=([0-9a-f]{40})$`).exec(route);
-		if (method === 'GET' && contents) {
-			const file = (contents[1] ?? '').split('/').map(decodeURIComponent).join('/');
-			const text = this.state.contents?.get(file);
-			if (text === undefined) return json({ message: 'Not Found' }, 404);
-			if (text === null) return json({ type: 'symlink', path: file, target: 'AGENTS.md' });
-			return json({ type: 'file', encoding: 'base64', path: file, content: Buffer.from(text).toString('base64') });
-		}
 		const files = new RegExp(`^${prefix}/pulls/${number}/files\\?per_page=100&page=(\\d+)$`).exec(route);
 		if (method === 'GET' && files) return json(this.state.filePages[Number(files[1]) - 1] ?? []);
 		const labels = new RegExp(`^${prefix}/issues/${number}/labels\\?per_page=100&page=(\\d+)$`).exec(route);
@@ -203,22 +175,12 @@ export function pages(files: Json[]): Json[] {
 	return result.length === 0 ? [[]] : result;
 }
 
-export function fakeFor(
-	spec: PullRequestSpec & { files?: JsonObject[]; contents?: Map<string, string | null>; markdown?: string; existingLabels?: string[] }
-): FakeGitHub {
+export function fakeFor(spec: PullRequestSpec & { files?: JsonObject[]; markdown?: string; existingLabels?: string[] }): FakeGitHub {
 	const files = spec.files ?? [];
-	const contents = new Map(spec.contents ?? []);
-	for (const file of files) {
-		const { filename, patch } = file;
-		if (typeof filename === 'string' && typeof patch === 'string' && !contents.has(filename)) {
-			contents.set(filename, finalText(patch));
-		}
-	}
 	return new FakeGitHub({
 		pullRequest: pullRequestDocument({ changedFiles: files.length, ...spec }),
 		filePages: pages(files),
 		labels: [...(spec.existingLabels ?? [])],
-		contents,
 		...(spec.markdown === undefined ? {} : { markdown: spec.markdown })
 	});
 }
@@ -236,7 +198,6 @@ export function actionDefaults(): Record<string, string> {
 }
 
 const EVENTS = mkdtempSync(path.join(tmpdir(), 'pr-guardrails-events-'));
-process.on('exit', () => rmSync(EVENTS, { recursive: true, force: true }));
 let eventCount = 0;
 
 export function eventFile(number = NUMBER, stale: { title?: string; body?: string | null } = {}): string {
@@ -264,46 +225,27 @@ export interface ActionRun {
 	errors: string[];
 }
 
-export type Runner = (runtime: Runtime) => Promise<number>;
-
-export function virtualClock(start = 0): Clock & { elapsed: () => number } {
-	let now = start;
-	return {
-		now: () => now,
-		sleep: async (ms) => {
-			now += ms;
-		},
-		elapsed: () => now - start
-	};
-}
-
 export interface RunOptions {
 	inputs: Record<string, string>;
 	fake?: FakeGitHub;
-	fetch?: Fetch;
-	clock?: Clock;
-	env?: Record<string, string | undefined>;
+	env?: Record<string, string>;
 	eventPath?: string;
-	runner?: Runner;
 }
 
 export async function runAction(options: RunOptions): Promise<ActionRun> {
-	const { runGuardrails } = await import('../../src/main');
-	const runner = options.runner ?? runGuardrails;
 	const lines: string[] = [];
 	const fake = options.fake ?? new FakeGitHub({ pullRequest: pullRequestDocument(), filePages: [[]], labels: [] });
-	const exitCode = await runner({
+	const exitCode = await runGuardrails({
 		env: {
 			GITHUB_EVENT_NAME: 'pull_request_target',
 			GITHUB_EVENT_PATH: options.eventPath ?? eventFile(),
 			GITHUB_REPOSITORY: REPOSITORY,
 			GITHUB_API_URL: 'https://api.github.com',
-			GUARDRAILS_TOKEN: 'ghs_test',
-			GUARDRAILS_INPUTS: JSON.stringify({ ...actionDefaults(), ...options.inputs }),
+			INPUT_TOKEN: 'ghs_test',
+			INPUT_INPUTS: JSON.stringify({ ...actionDefaults(), ...options.inputs }),
 			...options.env
 		},
-		fetch: options.fetch ?? fake.fetch,
-		clock: options.clock ?? virtualClock(),
+		fetch: fake.fetch,
 		print: (line) => lines.push(line)
 	});
 	return {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it } from 'vitest';
 import { INVALID_EXPECTED_JOBS, INVALID_JOB_RESULTS } from '../src/verdict';
 import { runAction } from './fixtures/github';
 
@@ -18,7 +18,7 @@ function allSuccess(ids: string[]): Record<string, string> {
 async function verdict(expected: string, results: string) {
 	return runAction({
 		inputs: { check: 'verdict', 'expected-jobs': expected, 'job-results': results },
-		env: { GITHUB_EVENT_NAME: 'push', GUARDRAILS_TOKEN: '' }
+		env: { GITHUB_EVENT_NAME: 'push', INPUT_TOKEN: '' }
 	});
 }
 

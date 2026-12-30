@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it } from 'vitest';
 import { INVALID_LABELS_DATA } from '../src/github';
 import { DERIVED_LABELS } from '../src/labels';
 import { HUMAN_USER, NUMBER, RENOVATE_USER, eventFile, fakeFor, runAction } from './fixtures/github';
